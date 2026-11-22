@@ -1,0 +1,13 @@
+{
+  "name": "Śrīmad Bhagavad Gītā · Yugala archival cover",
+  "description": "The official cover issued with Yugala’s Sanskrit edition on KasturiChain. The token records the digital cover and its link to the published edition.",
+  "image": "ipfs://bafybeiclzvzkby77jz56tgkjgqlxqqlqeoutezsvhvxfxqxcm4vhha3yoy",
+  "external_url": "https://satya.yugala.org/gita",
+  "properties": {
+    "coverSha256": "0x89131ce137921dd3d5887a4f60ca54946619bfcbb188066b19063a6889ccc4ad",
+    "editionSha256": "0x899ed97177c9b3a4f108b9bfa8feac573ab907f6e517ef2f0a20596237d5909f",
+    "chainId": 108108,
+    "chapters": 18,
+    "verses": 701
+  }
+}

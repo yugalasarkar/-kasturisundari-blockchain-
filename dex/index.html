@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf6ec">
+  <meta name="description" content="Swap assets, wrap native NILA, and manage on-chain liquidity on KasturiChain with Yugala Exchange.">
+  <meta property="og:title" content="Yugala Exchange · KasturiChain">
+  <meta property="og:description" content="The on-chain exchange for native NILA and KasturiChain assets.">
+  <link rel="canonical" href="https://dex.yugala.org/">
+  <link rel="icon" type="image/jpeg" href="/nila.jpeg">
+  <title>Yugala Exchange · KasturiChain</title>
+</head>
+<body>
+  <header class="header">
+    <div class="header-inner">
+      <a class="wordmark" href="/" data-mode="swap"><img src="/nila.jpeg" width="38" height="38" alt=""><span>Yugala <strong>Exchange</strong></span></a>
+      <nav class="top-links" aria-label="Exchange">
+        <a href="/" data-mode="swap" aria-current="page">Swap</a><a href="/liquidity" data-mode="liquidity">Liquidity</a><a href="/wrap" data-mode="wrap">Wrap NILA</a>
+      </nav>
+      <div class="wallet-group"><span class="network-pill"><i id="network-dot"></i>KasturiChain</span><button type="button" id="wallet" class="wallet">Connect wallet</button></div>
+    </div>
+  </header>
+
+  <main id="main-content" class="main">
+    <section class="introduction" aria-labelledby="page-title">
+      <p class="network-label"><span></span><span id="network-state">Connecting to KasturiChain</span></p>
+      <h1 id="page-title">Swap on KasturiChain</h1>
+      <p id="page-description">Trade NILA and tokens directly from your wallet.</p>
+    </section>
+    <div class="layout">
+      <section class="workbench" aria-labelledby="form-title">
+        <div class="workbench-heading"><h2 id="form-title">Swap tokens</h2><button id="settings" class="icon-button" type="button" aria-label="Trade settings" title="Trade settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/></svg></button></div>
+        <form id="trade" novalidate>
+          <div class="liquidity-tabs" id="liquidity-tabs" hidden><button type="button" id="deposit-tab" aria-pressed="true">Add liquidity</button><button type="button" id="remove-tab" aria-pressed="false">Remove liquidity</button></div>
+          <div class="amount-box" id="first-box">
+            <div class="amount-caption"><label for="first-amount" id="first-label">You sell</label><button type="button" id="first-max" hidden>Max</button></div>
+            <div class="amount-fields"><input id="first-amount" inputmode="decimal" placeholder="0.0" autocomplete="off"><button type="button" class="token-button" id="first-token"></button></div>
+            <div class="balance" id="first-balance"></div>
+          </div>
+          <div class="amount-divider"><button type="button" id="flip" class="flip" aria-label="Reverse tokens" title="Reverse tokens">↓</button><span id="plus" class="flip" hidden aria-hidden="true">+</span></div>
+          <div class="amount-box">
+            <div class="amount-caption"><label for="second-amount" id="second-label">You receive</label></div>
+            <div class="amount-fields"><input id="second-amount" inputmode="decimal" placeholder="0.0" autocomplete="off" readonly><button type="button" class="token-button" id="second-token"></button></div>
+            <div class="balance" id="second-balance"></div>
+          </div>
+          <div id="redemption" class="amount-box redemption" hidden>
+            <div class="amount-caption"><label for="lp-amount">LP tokens to redeem</label><button type="button" id="lp-max" hidden>Max</button></div>
+            <input id="lp-amount" inputmode="decimal" placeholder="0.0" autocomplete="off">
+            <div class="balance" id="lp-balance"></div>
+          </div>
+          <dl id="trade-details" class="details" hidden></dl>
+          <p id="form-message" class="message" hidden></p>
+          <button id="trade-button" type="submit" class="primary" disabled>Connecting to KasturiChain…</button>
+          <div class="transaction" id="transaction" role="status" hidden></div>
+        </form>
+      </section>
+      <aside class="ledger" aria-label="Ledger and liquidity">
+        <div class="ledger-heading"><span class="ledger-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg></span><h2>KasturiChain ledger</h2></div>
+        <dl class="ledger-data">
+          <div><dt>Latest block</dt><dd id="block-height">—</dd></div>
+          <div><dt>Trading pairs</dt><dd id="pair-count">—</dd></div>
+          <div><dt>Network currency</dt><dd>NILA</dd></div>
+        </dl>
+        <div class="pool-area"><h3>Latest pairs</h3><div id="pools"><p>Checking liquidity on-chain…</p></div></div>
+        <details class="contracts"><summary>Contract addresses</summary><ul id="contract-list"></ul></details>
+      </aside>
+    </div>
+  </main>
+  <footer class="footer"><div class="footer-inner"><a href="https://yugala.org/">Yugala</a><span>KasturiChain · NILA</span><div><a href="https://satya.yugala.org/">Satya Explorer ↗</a><a href="https://nft.yugala.org/">NFT market ↗</a></div></div></footer>
+
+  <dialog id="token-dialog">
+    <div class="dialog-heading"><h2>Select a token</h2><button type="button" class="icon-button close" aria-label="Close">×</button></div>
+    <label class="visually-hidden" for="token-filter">Token symbol or contract address</label>
+    <input id="token-filter" placeholder="Search name or paste a contract address" autocomplete="off">
+    <div id="token-list" class="token-list"></div>
+    <p id="import-status" class="message" role="status" hidden></p>
+    <button type="button" id="import-token" class="secondary" hidden>Read token contract</button>
+  </dialog>
+  <dialog id="settings-dialog">
+    <div class="dialog-heading"><h2>Trade settings</h2><button type="button" class="icon-button close" aria-label="Close">×</button></div>
+    <form id="settings-form">
+      <label for="slippage">Slippage tolerance (%)</label><div class="presets"><button type="button" data-slippage="0.1">0.1%</button><button type="button" data-slippage="0.5">0.5%</button><button type="button" data-slippage="1">1%</button></div>
+      <input id="slippage" type="number" step="0.01" min="0.01" max="99.99" required>
+      <p class="hint">The minimum received uses this tolerance. High slippage allows a worse execution price.</p>
+      <label for="deadline">Transaction deadline (minutes)</label><input id="deadline" type="number" step="1" min="1" max="120" required>
+      <button type="submit" class="primary">Save settings</button>
+    </form>
+  </dialog>
+  <dialog id="review-dialog">
+    <div class="dialog-heading"><h2 id="review-title">Review transaction</h2><button type="button" class="icon-button close" aria-label="Close">×</button></div>
+    <dl id="review-details" class="details"></dl><p class="hint" id="review-hint"></p>
+    <button type="button" id="submit-wallet" class="primary">Confirm in wallet</button>
+  </dialog>
+  <dialog id="account-dialog">
+    <div class="dialog-heading"><h2>Wallet</h2><button type="button" class="icon-button close" aria-label="Close">×</button></div>
+    <p id="account-address"></p>
+    <button type="button" id="disconnect" class="secondary">Disconnect</button>
+  </dialog>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

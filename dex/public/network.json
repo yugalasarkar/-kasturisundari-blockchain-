@@ -1,0 +1,30 @@
+{
+  "chainId": 108108,
+  "genesisHash": "0x1a6c9aeaf0ed49a61609d6fb0f5cc9f1128f254d7415c4848a82c6e77e746985",
+  "rpcUrl": "https://rpc.yugala.org",
+  "explorer": "https://satya.yugala.org",
+  "name": "KasturiChain",
+  "symbol": "NILA",
+  "publisher": "0xe01262D7D8E37c6BF36d6B52B2acf469B165a417",
+  "standardFeeWei": "1000",
+  "contracts": {
+    "wrapped": {
+      "address": "0x4D1a1Fa4D1671884C660A0f126aB67Bf78120A06",
+      "transaction": "0xdf0c6ad47b4bd94d2fbb370bc7d0f4250e83eab8cf6482c9619f14adee2f050e",
+      "block": 867,
+      "codeHash": "0x093f5316d20229806841b51fa8d03881c1db0db57ecc1b96b0602098fc0dfba7"
+    },
+    "factory": {
+      "address": "0x624913BD5556a93640eF0DB40dFca7b4d474B2fA",
+      "transaction": "0x72da744a8e1d4c45956e0f006c5663aa2a97b1a4e0d038e8ff51cbd9710cb56f",
+      "block": 868,
+      "codeHash": "0xbab145d02e7005f0d84c6c1639d39b799b0ea16df99ebbdaf5a14d9da820b4e0"
+    },
+    "router": {
+      "address": "0x6E766DdAE499952539a1965598b64543e8EAefC1",
+      "transaction": "0x1e8c8a804588c6a474d5e789ff722e4adf59a84cb9d680c222fcada8c25a71b6",
+      "block": 869,
+      "codeHash": "0xeb0326dafcc079219734b9ad6be3d676b37d9a208edbe891605a2c7cc5e24122"
+    }
+  }
+}

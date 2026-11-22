@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Yugala heritage publication metadata, version 1",
+  "type": "object",
+  "required": ["schema", "kind", "summary", "sources"],
+  "properties": {
+    "schema": {"const": "yugala-heritage-v1"},
+    "kind": {"enum": ["sacred-artifact", "history", "research"]},
+    "summary": {"type": "string", "minLength": 1},
+    "place": {"type": "string"},
+    "dateClaim": {"type": "string", "minLength": 1, "description": "The claimed historical date or period, which may include uncertainty."},
+    "method": {"type": "string"},
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["citation"],
+        "properties": {
+          "citation": {"type": "string", "minLength": 1},
+          "locator": {"type": "string"},
+          "url": {"type": "string"},
+          "sha256": {"type": "string", "pattern": "^0x[0-9a-fA-F]{64}$"}
+        }
+      }
+    }
+  },
+  "if": {"properties": {"kind": {"const": "history"}}},
+  "then": {"required": ["dateClaim"]}
+}

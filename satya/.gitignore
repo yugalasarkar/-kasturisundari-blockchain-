@@ -1,0 +1,8 @@
+node_modules/
+dist/
+src/registry-artifact.json
+.env
+.env.local
+src/edition-artifact.json
+src/market-artifact.json
+src/collectibles-artifact.json

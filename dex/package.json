@@ -1,0 +1,13 @@
+{
+  "name": "yugala-dex",
+  "private": true,
+  "type": "module",
+  "scripts": {"compile":"node scripts/compile.mjs","build":"vite build"},
+  "dependencies": {
+    "@openzeppelin/contracts": "5.4.0",
+    "@uniswap/v2-core": "1.0.1",
+    "@uniswap/v2-periphery": "1.1.0-beta.0",
+    "ethers": "6.16.0"
+  },
+  "devDependencies": {"solc":"0.8.30","vite":"6.4.3"}
+}

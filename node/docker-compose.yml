@@ -1,0 +1,35 @@
+services:
+  kasturi-node:
+    image: hyperledger/besu@sha256:4fd2ba40f0d65917bcb3abd9af60673946f66dee2ecb1b87f7cdfa6a30fe458d
+    container_name: kasturi-node
+    restart: unless-stopped
+    environment:
+      JAVA_OPTS: "-Xmx850m"
+    mem_limit: 1550m
+    ports:
+      - "127.0.0.1:8545:8545"
+      - "30303:30303/tcp"
+    volumes:
+      - ./data:/data
+      - ./config:/config:ro
+    command:
+      - --data-path=/data
+      - --genesis-file=/config/genesis.json
+      - --static-nodes-file=/config/static-nodes.json
+      - --min-gas-price=0
+      - --nat-method=NONE
+      - --discovery-enabled=false
+      - --sync-mode=FULL
+      - --max-peers=25
+      - --rpc-http-enabled
+      - --rpc-http-host=0.0.0.0
+      - --rpc-http-api=ETH,NET,WEB3
+      - --host-allowlist=localhost,127.0.0.1
+      - --rpc-http-max-batch-size=40
+      - --rpc-http-max-request-content-length=1048576
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8545'"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s

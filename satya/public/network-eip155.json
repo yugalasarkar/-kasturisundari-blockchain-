@@ -1,0 +1,29 @@
+{
+  "name": "KasturiChain Mainnet",
+  "chain": "KASTURI",
+  "icon": "tilak",
+  "rpc": [
+    "https://rpc.yugala.org",
+    "https://satya.yugala.org/rpc"
+  ],
+  "faucets": [],
+  "nativeCurrency": {
+    "name": "Nilashyam",
+    "symbol": "NILA",
+    "decimals": 18,
+    "icon": "nila"
+  },
+  "infoURL": "https://yugala.org",
+  "shortName": "kasturi",
+  "chainId": 108108,
+  "networkId": 108108,
+  "slip44": 60,
+  "status": "active",
+  "explorers": [
+    {
+      "name": "Satya Explorer",
+      "url": "https://satya.yugala.org",
+      "standard": "EIP3091"
+    }
+  ]
+}

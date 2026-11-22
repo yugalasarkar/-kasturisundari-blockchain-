@@ -1,70 +1,40 @@
-# KasturiChain (`kasturid`)
+# KasturiChain (`Chain ID 108108`)
 
-**High-Performance Sovereign L1 Core with Polygon AggLayer Integration & DePIN Mesh Consensus**
+Sovereign Layer-1 EVM blockchain running **Hyperledger Besu QBFT** (`4s` block time, native currency **NILA**, zero-gas authorized publisher heritage certification, and standard `1000 wei` network fee for public transactions).
 
-KasturiChain is a modular, high-throughput Layer 1 infrastructure engineered in modern C++ (C++20). It delivers fair transaction ordering, succinct recursive state pruning, physical mesh-network transport, and native alignment with the Polygon ecosystem via **AggKit LxLy Pessimistic Proofs** and **$POL Dual-Restaking**.
+## Live Network Endpoints
 
----
+- **Chain ID:** `108108` (`0x1a64c`)
+- **Consensus:** QBFT (`zeroBaseFee: true`, `--min-gas-price=0`)
+- **Public RPC:** `https://rpc.yugala.org`
+- **Satya Explorer & Heritage Registry:** `https://satya.yugala.org`
+- **Yugala NFT Market:** `https://nft.yugala.org`
+- **Yugala Exchange (DEX):** `https://dex.yugala.org`
+- **Genesis Hash:** `0x1a6c9aeaf0ed49a61609d6fb0f5cc9f1128f254d7415c4848a82c6e77e746985`
 
-## Architectural Highlights
+## Core Deployed Contracts
 
-* **AggKit LxLy Bridge Adapter**: Implements strict cryptographic pessimistic proofs ($\sum \text{Withdrawals} \le \sum \text{Deposits}$) to prevent cross-chain over-withdrawal exploits across connected CDK networks.
-* **$POL Dual-Restaking Vault**: Supports dual-asset sequencer staking ($POL & $NILA) with dynamic validator weight calculation and automated slashing penalties.
-* **Dharma-Ordering Engine**: Protocol-native anti-MEV architecture enforcing deterministic first-come, first-served (FCFS) nanosecond sequencing, eliminating priority gas auctions (PGA) and front-running/sandwich exploits.
-* **Succinct Recursive Pruning**: Rapid state bootstrapping (`--light-sovereign`) achieving state verification in sub-millisecond timelines (184 μs) without historical storage bloat.
-* **Sovereign Physical Transport**: Integrated serial and LoRa physical framing (< 256-byte compact frames) for offline-resilient mesh consensus.
-* **Akshara State Engine**: Immutable write-once memory registers at the execution level prohibiting malicious state alterations or `SELFDESTRUCT` abuse.
+| Contract | Purpose | Address |
+| --- | --- | --- |
+| `YugalaRegistry` | Publisher-only sacred heritage & research registry | `0x08a6268decac45231f086b13bdc2425f2c22f874` |
+| `GitaEdition` | On-chain Śrīmad Bhagavad Gītā (701 Sanskrit ślokas + Cover NFT #1) | `0xc29188a6e34c549138a198e6e31e9a2910b2cfba` |
+| `YugalaMarket` | Non-custodial fixed-price ERC-721 market in NILA | `0x6484d3e113be9dea6532b9d2d2a8693b930841c2` |
+| `YugalaCollectibles` | Open community ERC-721 collectible minter | `0x138dbe2fdd61a88819132183b53c7fdc71e9d677` |
+| `WrappedNILA` (`WNILA`) | 1:1 wrapped native NILA ERC-20 | `0x4D1a1Fa4D1671884C660A0f126aB67Bf78120A06` |
+| `UniswapV2Factory` | AMM pair factory (`feeTo = 0x0`) | `0x624913BD5556a93640eF0DB40dFca7b4d474B2fA` |
+| `UniswapV2Router02` | AMM swap & liquidity router | `0x6E766DdAE499952539a1965598b64543e8EAefC1` |
 
----
+## Repository Structure
 
-## Build & Test Suite
+- [`node/`](./node): Docker Compose bundle to run a synced KasturiChain full observer node (`http://127.0.0.1:8545`).
+- [`satya/`](./satya): Smart contracts (`YugalaRegistry`, `GitaEdition`, `YugalaMarket`, `YugalaCollectibles`), Satya Explorer, Heritage Registry, NFT Market, RPC fee admission proxy, and SQLite ledger indexer.
+- [`dex/`](./dex): `WrappedNILA` contract and Yugala Exchange AMM web application.
 
-### Prerequisites
-* CMake 3.20+
-* GCC 11+ or Clang 13+ (C++20 compliant)
-* Boost, OpenSSL, evmone
-
-### Build Instructions
-```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
-```
-
-### Verification & Testing
-
-Execute the complete integration and security test suite:
+## Run a Full Observer Node (Docker)
 
 ```bash
-./build/tests/test_akshara
-./build/tests/test_dharma_ordering
-./build/tests/test_succinct_pruning
-./build/tests/test_mesh_lora
-./build/tests/test_aggkit_pol_restaking
+cd node
+mkdir -p data
+docker compose up -d
+./verify.sh
 ```
-
----
-
-## JSON-RPC Endpoints
-
-KasturiChain exposes standard Web3-compliant JSON-RPC interfaces alongside AggKit extensions:
-
-* `eth_blockNumber`: Current active block height.
-* `eth_getGlobalExitRoot`: Aggregated cross-chain exit root.
-* `pol_getStakingInfo`: Dual-restaking telemetry and validator collateral status.
-
----
-
-## Security Audit Status
-
-* **Zero Non-ASCII / Clean Source**: Verified repository-wide audit passed.
-* **Pessimistic Invariant**: Over-withdrawal attack vectors mathematically blocked.
-
----
-
-## License
-
-GNU Affero General Public License v3.0 (AGPL-3.0) — Strict Copyleft. Any modifications, derived works, or network-hosted deployments must remain fully open source under AGPL-3.0.
-
-## License
-
-GNU Affero General Public License v3.0 (AGPL-3.0) — Strict Copyleft. All derivatives and hosted node deployments must remain open source under AGPL-3.0.

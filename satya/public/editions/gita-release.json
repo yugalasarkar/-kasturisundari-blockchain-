@@ -1,0 +1,13 @@
+{
+  "title": "Śrīmad Bhagavad Gītā",
+  "sourceDigest": "0x899ed97177c9b3a4f108b9bfa8feac573ab907f6e517ef2f0a20596237d5909f",
+  "archiveDigest": "0xbe9da58bdc3140bf1f0170e0b488e1a560c2dfa470eae4fb556edd3d8094841d",
+  "coverDigest": "0x89131ce137921dd3d5887a4f60ca54946619bfcbb188066b19063a6889ccc4ad",
+  "coverUri": "ipfs://bafybeiclzvzkby77jz56tgkjgqlxqqlqeoutezsvhvxfxqxcm4vhha3yoy",
+  "coverUrl": "/edition-art/gita-cover.png",
+  "metadataUri": "ipfs://bafkreihkcitaqlv4wmetqltxaffjuoxszmm3aulwj6su6dtgdgho7h2kva",
+  "metadataUrl": "/edition-art/gita-cover.metadata.json",
+  "archiveUrl": "/editions/bhagavad-gita.sanskrit.br",
+  "chapters": 18,
+  "verses": 701
+}

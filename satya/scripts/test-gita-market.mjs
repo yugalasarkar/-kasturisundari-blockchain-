@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {brotliDecompressSync} from 'node:zlib';
+import { Contract, ContractFactory, JsonRpcProvider, NonceManager, Wallet, concat, getBytes, parseEther } from 'ethers';
+import {client,sha256,verifiedTransaction} from '../src/chain.js';
+import {collectiblesAbi,constructorData,editionAbi,marketAbi,verifyEditionTransaction,viewCall,zeroFeeNetwork} from '../src/edition.js';
+
+import marketArtifact from '../src/market-artifact.json' with {type:'json'};
+import communityArtifact from '../src/collectibles-artifact.json' with {type:'json'};
+
+const accounts=JSON.parse(readFileSync(process.argv[2],'utf8'));
+const rpcUrl='http://127.0.0.1:19845';
+const cfg={chainId:9208108,rpcUrl,publisher:accounts[0].address};
+const rpc=client(cfg);
+const provider=new JsonRpcProvider(rpcUrl,undefined,{batchMaxCount:1});
+const manifest=JSON.parse(readFileSync(new URL('../public/editions/gita-release.json',import.meta.url)));
+const bytes=new Uint8Array(readFileSync(new URL('../public'+manifest.archiveUrl,import.meta.url)));
+try{
+  assert.equal((await rpc('eth_getBlockByNumber',['latest',false])).baseFeePerGas,'0x0');
+  const [seller,buyer]=accounts.map(({key})=>new NonceManager(new Wallet(key,provider)));
+  const factory=new ContractFactory(marketArtifact.abi,marketArtifact.bytecode,buyer);
+  const marketContract=await factory.deploy();
+  await marketContract.waitForDeployment();
+  cfg.market=await marketContract.getAddress();
+  const community=await new ContractFactory(communityArtifact.abi,communityArtifact.bytecode,buyer).deploy();
+  await community.waitForDeployment();
+  const uri='ipfs://bafybeiclzvzkby77jz56tgkjgqlxqqlqeoutezsvhvxfxqxcm4vhha3yoy';
+  await (await community.mint('Community audit','ERC-721 mint test',uri,{type:0,gasPrice:1000n})).wait(1,90000);
+  assert.equal(await community.ownerOf(1),accounts[1].address);
+  assert.equal(JSON.parse(Buffer.from((await community.tokenURI(1)).split(',')[1],'base64')).image,uri);
+  cfg.collectibles=await community.getAddress();
+  const deployment=constructorData(bytes,cfg.publisher,manifest,cfg.market);
+  const sellerBefore=BigInt(await rpc('eth_getBalance',[cfg.publisher,'latest']));
+  await assert.rejects(rpc('eth_estimateGas',[{from:accounts[1].address,data:deployment,gasPrice:'0x0'}]));
+  await assert.rejects(rpc('eth_estimateGas',[{from:cfg.publisher,data:deployment,gasPrice:'0x3e8'}]));
+  const tx=await seller.sendTransaction({data:deployment,type:0,gasPrice:0});
+  const receipt=await tx.wait(1,90000);
+  const edition=await verifyEditionTransaction(cfg,rpc,manifest,tx.hash);
+  assert.ok(edition);
+  assert.equal(receipt.gasPrice,0n);
+  assert.equal(BigInt(await rpc('eth_getBalance',[cfg.publisher,'latest'])),sellerBefore);
+  const nft=new Contract(edition.address,editionAbi,seller);
+  assert.equal(await nft.ownerOf(1),cfg.publisher);
+  assert.equal(await nft.tokenURI(1),manifest.metadataUri);
+  const stored=[];
+  for(let i=0n;i<await nft.chunkCount();i++) {
+    const pointer=await nft.chunks(i);
+    const code=await rpc('eth_getCode',[pointer,'latest']);
+    assert.ok(code.startsWith('0x00'));
+    stored.push('0x'+code.slice(4));
+  }
+  const recovered=brotliDecompressSync(getBytes(concat(stored)));
+  assert.equal(await sha256(recovered),manifest.sourceDigest);
+  assert.equal(JSON.parse(recovered).verses.length,701);
+  const market=new Contract(edition.market,marketAbi,seller);
+  const price=parseEther('2');
+  const paid={type:0,gasPrice:1000n};
+  await assert.rejects(market.list.staticCall(edition.address,1,price));
+  await (await nft.approve(edition.market,1,paid)).wait(1,90000);
+  await (await market.list(edition.address,1,price,paid)).wait(1,90000);
+  const buyerMarket=market.connect(buyer);
+  await assert.rejects(buyerMarket.buy.staticCall(1,{value:price-1n}));
+  await (await buyerMarket.buy(1,{value:price,...paid})).wait(1,90000);
+  assert.equal(await nft.ownerOf(1),accounts[1].address);
+  assert.equal(await market.proceeds(cfg.publisher),price);
+  await (await market.withdraw(paid)).wait(1,90000);
+  assert.equal(await market.proceeds(cfg.publisher),0n);
+  assert.equal((await verifiedTransaction(rpc,tx.hash)).block.hash,receipt.blockHash);
+  console.log(JSON.stringify({edition:edition.address,market:edition.market,transaction:tx.hash,gasUsed:String(receipt.gasUsed),effectiveGasPrice:'0',verifiedVerses:701,bought:true,withdrawn:true, config:{...cfg,genesisHash:(await rpc('eth_getBlockByNumber',['0x0',false])).hash,registryBlock:0}}));
+} finally {provider.destroy();}
