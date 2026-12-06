@@ -16,6 +16,7 @@ let state = {
   nodeStatus: null,
   account: null,
   nfts: [],
+  history: [],
   rta: null,
   legacyPending: null,
   pendingApproval: null,
@@ -79,7 +80,7 @@ async function loadStorage() {
   if (sess.pendingApproval) state.pendingApproval = sess.pendingApproval;
   if (sess[SESSION_KEY] && state.keystore) {
     state.wallet = sess[SESSION_KEY];
-    if (['wallet', 'nfts', 'claim', 'rta'].includes(sess[TAB_SESSION_KEY])) {
+    if (['wallet', 'history', 'nfts', 'claim', 'rta'].includes(sess[TAB_SESSION_KEY])) {
       state.tab = sess[TAB_SESSION_KEY];
     }
     render();
@@ -96,16 +97,18 @@ async function apiGet(path) {
 async function refreshChain() {
   if (!state.wallet) return;
   try {
-    const [st, acc, nftRes, rtaRes, pendRes] = await Promise.all([
+    const [st, acc, nftRes, histRes, rtaRes, pendRes] = await Promise.all([
       apiGet('/v1/status'),
       apiGet(`/v1/account?address=${encodeURIComponent(state.wallet.address)}`),
       apiGet('/v1/nfts').catch(() => ({ nfts: [] })),
+      apiGet(`/v1/history?address=${encodeURIComponent(state.wallet.address)}&limit=50`).catch(() => ({ entries: [] })),
       apiGet('/v1/rta').catch(() => ({ rta: null })),
       apiGet('/v1/legacy-pending').catch(() => ({ legacyPending: null })),
     ]);
     state.nodeStatus = st;
     state.account = acc;
     state.nfts = (nftRes.nfts || []).filter(([, n]) => n.owner === state.wallet.address);
+    state.history = histRes.entries || [];
     state.rta = rtaRes.rta;
     state.legacyPending = pendRes.legacyPending;
   } catch (err) {
@@ -661,6 +664,67 @@ function renderApprovalCard() {
   );
 }
 
+function describeTx(tx) {
+  const me = state.wallet.address;
+  const amt = tx.amount ? `${formatNila(tx.amount)} NILA` : '';
+  if (tx.kind === 'send') {
+    return tx.sender === me
+      ? `Sent -${amt} → ${tx.to?.slice(0, 14)}…`
+      : `Received +${amt} ← ${tx.sender?.slice(0, 14)}…`;
+  }
+  if (tx.kind === 'legacy-claim') {
+    const nfts = tx.nfts && tx.nfts !== '0' ? ` + ${tx.nfts} NFT(s)` : '';
+    return `Legacy Claim +${amt}${nfts} ← ${(tx.legacyAddress || '').slice(0, 10)}…`;
+  }
+  if (tx.kind === 'nft-transfer') {
+    return tx.sender === me
+      ? `Sent NFT #${(tx.tokenId || '').slice(0, 10)}… → ${tx.to?.slice(0, 14)}…`
+      : `Received NFT #${(tx.tokenId || '').slice(0, 10)}… ← ${tx.sender?.slice(0, 14)}…`;
+  }
+  if (tx.kind === 'rta-bond') return `Mining Bond -${amt}`;
+  if (tx.kind === 'rta-unbond') return `Unbonded +${amt}`;
+  if (tx.kind === 'rta-claim') return `Mining Reward +${amt}`;
+  if (tx.kind === 'satya-publish') return `Satya Published${tx.tokenId ? ' + NFT' : ''}`;
+  return tx.kind || 'transaction';
+}
+
+function renderHistoryTab() {
+  const card = h('div', { className: 'card' },
+    h('div', { className: 'row', style: 'justify-content:space-between;' },
+      h('strong', {}, `Transaction History (${state.history.length})`),
+      h('button', {
+        className: 'btn btn-sec btn-sm',
+        style: 'flex:0;',
+        onClick: async () => { state.busy = true; render(); await refreshChain(); state.busy = false; render(); },
+      }, 'Refresh')
+    )
+  );
+  if (!state.history.length) {
+    card.append(h('p', { className: 'muted' }, 'No on-chain transactions found for this निल१ address yet.'));
+    return [card];
+  }
+  const list = h('div', { className: 'list' });
+  for (const tx of state.history) {
+    list.append(h('div', {
+      className: 'item',
+      title: 'Click to copy Tx ID',
+      style: 'cursor:pointer;',
+      onClick: async () => {
+        await navigator.clipboard.writeText(tx.id);
+        setNotice('ok', `Copied Tx ID ${tx.id.slice(0, 14)}…`);
+      },
+    },
+      h('div', { className: 'row', style: 'justify-content:space-between;' },
+        h('strong', { style: `color:${tx.ok ? 'var(--gold)' : 'var(--err)'};` }, describeTx(tx)),
+        h('span', { className: 'muted' }, `#${Number(tx.height).toLocaleString('en-US')}`)
+      ),
+      h('div', { className: 'muted mono' }, `Tx: ${tx.id.slice(0, 22)}… · ${tx.ok ? 'Finalized' : (tx.code || 'Failed')}`)
+    ));
+  }
+  card.append(list);
+  return [card];
+}
+
 function render() {
   app.replaceChildren();
   const wrap = h('div', { className: 'wrap' }, renderHeader());
@@ -677,9 +741,10 @@ function render() {
     const nav = h('div', { className: 'tabs' },
       ...[
         ['wallet', 'Wallet'],
+        ['history', 'History'],
         ['nfts', 'NFTs'],
         ['claim', 'Claim 0x'],
-        ['rta', 'Ṛta & RPC'],
+        ['rta', 'Ṛta'],
       ].map(([id, label]) =>
         h('button', {
           className: `tab ${state.tab === id ? 'active' : ''}`,
@@ -693,6 +758,7 @@ function render() {
     );
     wrap.append(nav);
     if (state.tab === 'wallet') wrap.append(...renderWalletTab());
+    else if (state.tab === 'history') wrap.append(...renderHistoryTab());
     else if (state.tab === 'nfts') wrap.append(...renderNftsTab());
     else if (state.tab === 'claim') wrap.append(...renderClaimTab());
     else wrap.append(...renderRtaTab());

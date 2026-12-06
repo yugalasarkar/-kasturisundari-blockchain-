@@ -553,12 +553,12 @@ async function showDhanaWalletPage() {
     (() => {
       const wrap = document.createElement('div');
       wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;margin:10px 0;';
-      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.0.5)');
-      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.0.5';
+      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.0.6)');
+      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.0.6';
       aChrome.download = 'dhana-wallet-extension.zip';
       aChrome.className = 'btn';
-      const aFf = el('a', 'Download Firefox Add-on (.zip v1.0.5)');
-      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.0.5';
+      const aFf = el('a', 'Download Firefox Add-on (.zip v1.0.6)');
+      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.0.6';
       aFf.download = 'dhana-wallet-firefox.zip';
       aFf.className = 'btn';
       const aPriv = link('Privacy Policy', '/wallet/privacy');

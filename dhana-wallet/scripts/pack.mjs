@@ -54,6 +54,7 @@ for (const entry of ['popup.js', 'assets', 'chunks', 'icons']) {
   if (existsSync(src)) cpSync(src, resolve(webDir, entry), { recursive: true });
 }
 const popupHtml = readFileSync(resolve(dist, 'popup.html'), 'utf8')
+  .replace('./popup.js', `./popup.js?v=${ffManifest.version}`)
   .replace('</head>', '  <meta name="theme-color" content="#0f1626">\n  <link rel="manifest" href="./manifest.webmanifest">\n</head>');
 writeFileSync(resolve(webDir, 'index.html'), popupHtml);
 writeFileSync(resolve(webDir, 'manifest.webmanifest'), JSON.stringify({
