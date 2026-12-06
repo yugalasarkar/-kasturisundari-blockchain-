@@ -1,0 +1,122 @@
+:root {
+  --bg: #0f1626;
+  --surface: #172136;
+  --surface-2: #1f2b44;
+  --border: rgba(218, 174, 88, 0.25);
+  --gold: #ecc468;
+  --gold-dim: #b99442;
+  --text: #f3eee2;
+  --muted: #9aa7c2;
+  --ok: #5dd39e;
+  --err: #ff7b7b;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  width: 390px;
+  min-height: 560px;
+  background: radial-gradient(circle at top right, #1b2845 0%, var(--bg) 68%);
+  color: var(--text);
+  font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+html.web-mode body {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12px 0;
+}
+
+html.web-mode #app {
+  width: 100%;
+  max-width: 430px;
+}
+
+.wrap { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+
+.topbar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-bottom: 10px; border-bottom: 1px solid var(--border);
+}
+
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--gold); }
+.brand img { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--gold); }
+
+.pill {
+  font-size: 11px; padding: 3px 8px; border-radius: 999px;
+  background: rgba(93, 211, 158, 0.14); color: var(--ok);
+  border: 1px solid rgba(93, 211, 158, 0.35);
+}
+
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+}
+
+.balance-val {
+  font-size: 24px; font-weight: 700; color: var(--gold);
+  direction: ltr; text-align: center; letter-spacing: 0.01em;
+}
+
+.addr-box {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 7px 10px; font-family: monospace; font-size: 11px;
+  direction: ltr; word-break: break-all; cursor: pointer; text-align: center;
+  color: #dbe4f7;
+}
+.addr-box:hover { border-color: var(--gold); }
+
+.tabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+}
+.tab {
+  background: var(--surface); color: var(--muted); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 4px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.tab.active {
+  background: linear-gradient(135deg, rgba(236, 196, 104, 0.2), rgba(236, 196, 104, 0.08));
+  color: var(--gold); border-color: var(--gold);
+}
+
+label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+input, textarea, select {
+  width: 100%; background: var(--bg); color: var(--text);
+  border: 1px solid rgba(255,255,255,0.14); border-radius: 8px;
+  padding: 8px 10px; font-size: 12.5px; font-family: inherit;
+}
+input.ltr, textarea.ltr { direction: ltr; font-family: monospace; font-size: 11.5px; }
+input:focus, textarea:focus { outline: none; border-color: var(--gold); }
+
+.btn {
+  border: 0; border-radius: 8px; padding: 9px 12px; font-weight: 700; font-size: 12.5px;
+  cursor: pointer; background: linear-gradient(135deg, #f0cb72, #c99436); color: #111827;
+}
+.btn:disabled { opacity: 0.5; cursor: wait; }
+.btn-sec {
+  background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+}
+.btn-sm { padding: 5px 9px; font-size: 11px; }
+
+.row { display: flex; gap: 8px; align-items: center; }
+.row > * { flex: 1; }
+
+.status {
+  padding: 8px 10px; border-radius: 8px; font-size: 12px; word-break: break-word;
+  background: rgba(236, 196, 104, 0.1); border: 1px solid var(--border);
+}
+.status.ok { background: rgba(93, 211, 158, 0.12); border-color: rgba(93, 211, 158, 0.4); color: var(--ok); }
+.status.err { background: rgba(255, 123, 123, 0.12); border-color: rgba(255, 123, 123, 0.4); color: var(--err); }
+
+.list { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; }
+.item {
+  background: var(--bg); border: 1px solid rgba(255,255,255,0.09); border-radius: 8px;
+  padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px;
+}
+.muted { color: var(--muted); font-size: 11.5px; }
+.mono { font-family: monospace; direction: ltr; font-size: 11px; word-break: break-all; }

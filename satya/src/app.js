@@ -1,11 +1,21 @@
+import {commerceRoute} from './commerce-pages.js';
+import {showVerseProof} from './verse-proof.js';
 import {editionRoute} from './edition-pages.js';
-import {discoverEdition, loadEditionManifest, zeroFeeNetwork} from './edition.js';
+import {
+  marketAbi, sendWalletTransaction, viewCall, walletAccount, zeroFeeNetwork,
+} from './edition.js';
+import {lakshmiRoute} from './scripture-publication.js';
+import {
+  erc721Meta, fetchMetadata, findRecordPublishTx, loadAllRegistryRecords, loadEditionAsset,
+  loadOnChainNfts, renderVerifiedSourceSection, resolveContentUrl,
+} from './onchain-catalog.js';
 import './style.css';
 import {needsProvenance, verifyProvenance} from './metadata.js';
 import {
   addOrSwitch, client, formatEther, getAddress, inspectNetwork, isAddress, isHash, kinds, readRegistry, registryCall,
   registryInterface, same, sha256, toQuantity, toSafeUrl, Unverified, verifiedTransaction, verifyPublication, ZeroHash,
 } from './chain.js';
+import {AbiCoder, keccak256, parseEther} from 'ethers';
 
 const main = document.querySelector('#main');
 const gitaRecord = '0x40ee076ea96da678c5f0528e87f923f897d3bf02f602ce7d9350bd6f574043dc';
@@ -234,13 +244,73 @@ function showHome() {
       stats.append(stat);
     }
   });
-  const blocks=content('Latest blocks');
-  const transactions=content('Latest transactions');
-  main.append(blocks,transactions);
+  const heritage = content('Published Heritage & NFTs');
+  const blocks = content('Latest blocks');
+  const transactions = content('Latest transactions');
+  main.append(heritage, blocks, transactions);
+  heritage.classList.add('overview-heritage');
   blocks.classList.add('overview-blocks');
   transactions.classList.add('overview-transactions');
-  verifiedView(blocks, (identity,section) => listBlocks(identity,section,6));
-  verifiedView(transactions, (_,section) => listTransactions(section,null,6));
+  verifiedView(heritage, (_, section) => listRecentHeritage(section));
+  verifiedView(blocks, (identity, section) => listBlocks(identity, section, 6));
+  verifiedView(transactions, (_, section) => listTransactions(section, null, 6));
+}
+
+async function listRecentHeritage(section) {
+  await readRegistry(config, rpc);
+  const [{items: nfts, registryRecords}, editionAsset] = await Promise.all([
+    loadOnChainNfts(config, rpc),
+    loadEditionAsset(config, rpc),
+  ]);
+  const nftByRecord = new Map(nfts.filter((n) => n.recordId).map((n) => [n.recordId.toLowerCase(), n]));
+  const list = el('ul', null, 'heritage-list');
+
+  if (editionAsset) {
+    const editionNft = nfts.find((n) => n.category === 'edition');
+    const card = el('li', null, 'heritage-item');
+    const imgUrl = resolveContentUrl(editionAsset.metadata?.image || '');
+    const thumb = imgUrl ? el('img', null, 'heritage-thumb') : el('div', 'Scripture', 'heritage-thumb empty');
+    if (imgUrl) { thumb.src = imgUrl; thumb.alt = editionAsset.metadata?.name || 'Edition cover'; thumb.loading = 'lazy'; }
+    const info = el('div');
+    info.append(el('span', 'Scripture Edition', 'badge'), el('span', 'ERC‑721 NFT', 'badge nft'));
+    const heading = el('div');
+    heading.append(link(editionAsset.metadata?.name || 'Śrīmad Bhagavad Gītā · Yugala', editionNft ? editionNft.tokenPath : '/gita'));
+    info.append(heading);
+    info.append(el('p', `SHA-256 ${editionAsset.editionSha.slice(0, 14)}…`, 'meta-line'));
+    const links = el('div', null, 'link-row');
+    links.append(link('Open NFT', `/token/${editionAsset.contract}/1`), link('Read edition', '/gita'));
+    info.append(links);
+    card.append(thumb, info);
+    list.append(card);
+  }
+
+  for (const {id, kind, record} of registryRecords.slice(0, 8)) {
+    const nft = nftByRecord.get(id.toLowerCase());
+    const meta = nft ? null : await fetchMetadata(record.metadataUri);
+    const imgUrl = nft?.imageUrl || resolveContentUrl(meta?.image || (Number(kind) === 2 ? record.contentUri : ''));
+    const card = el('li', null, 'heritage-item');
+    const thumb = imgUrl ? el('img', null, 'heritage-thumb') : el('div', kinds[kind], 'heritage-thumb empty');
+    if (imgUrl) { thumb.src = imgUrl; thumb.alt = record.title; thumb.loading = 'lazy'; }
+    const info = el('div');
+    info.append(el('span', kinds[kind], 'badge'));
+    if (record.hasNft) info.append(el('span', 'ERC‑721 NFT', 'badge nft'));
+    const heading = el('div');
+    heading.append(link(record.title, '/record/' + id));
+    info.append(heading);
+    info.append(el('p', `${timestamp(record.publishedAt)} · SHA-256 ${record.contentSha256.slice(0, 14)}…`, 'meta-line'));
+    const links = el('div', null, 'link-row');
+    links.append(link('Verify & read', '/record/' + id));
+    if (record.hasNft) links.append(link('View NFT', '/token/' + BigInt(id).toString()));
+    info.append(links);
+    card.append(thumb, info);
+    list.append(card);
+  }
+
+  if (!list.childElementCount) return notice(section, 'No on-chain publications found yet.');
+  section.append(list);
+  const more = el('div', null, 'link-row');
+  more.append(link('Browse full Heritage Registry', '/registry'), link('Explore NFT Gallery & Market', '/market'));
+  section.append(more);
 }
 
 function showNetwork() {
@@ -341,22 +411,104 @@ function showAddress(address) {
   });
 }
 function showToken(contract, query) {
-  page('Heritage token', query);
+  page('Heritage token', '#' + query);
   const section = content();
   if (!/^\d{1,78}$/.test(query) || BigInt(query) >= 2n ** 256n) return notice(section, 'Invalid NFT token ID.', true);
+  if (contract && !isAddress(contract)) return notice(section, 'Invalid NFT contract address.', true);
   verifiedView(section, async () => {
     await readRegistry(config, rpc);
-    if (contract && !same(contract, config.registry)) return notice(section, 'This token address is outside the configured heritage registry.');
-    const id = '0x' + BigInt(query).toString(16).padStart(64, '0');
-    const record = await registryRecord(id);
-    if (!record?.hasNft) return notice(section, 'That NFT does not exist in the heritage registry.');
-    const [[owner], [uri]] = await Promise.all([
-      registryCall(config, rpc, 'ownerOf', [query]), registryCall(config, rpc, 'tokenURI', [query]),
+    const collectionAddress = contract ? getAddress(contract.toLowerCase()) : config.registry;
+    const isRegistry = same(collectionAddress, config.registry);
+    const recordId = isRegistry ? '0x' + BigInt(query).toString(16).padStart(64, '0') : null;
+    const record = isRegistry ? await registryRecord(recordId) : null;
+    if (isRegistry && !record?.hasNft) return notice(section, 'That NFT does not exist in the heritage registry.');
+
+    const [[owner], [uri], [colName]] = await Promise.all([
+      viewCall(rpc, erc721Meta, collectionAddress, 'ownerOf', [query]).catch(() => [null]),
+      viewCall(rpc, erc721Meta, collectionAddress, 'tokenURI', [query]).catch(() => ['']),
+      viewCall(rpc, erc721Meta, collectionAddress, 'name').catch(() => ['ERC‑721 Token']),
     ]);
-    if (uri !== record.metadataUri) throw new Unverified('The token metadata differs from the registry record.');
-    details(section, [['Collection contract', addressLink(config.registry)], ['Current owner', addressLink(owner)]]);
-    renderRecord(section, id, record);
-    section.append(link('Open the source record', '/record/' + id));
+    if (!owner) return notice(section, 'This token could not be found on KasturiChain.');
+    if (record && uri !== record.metadataUri) throw new Unverified('The token metadata differs from the registry record.');
+
+    const metadata = await fetchMetadata(uri);
+    const imgUrl = resolveContentUrl(metadata?.image || (record ? record.contentUri : ''));
+
+    const layout = el('div', null, 'token-layout');
+    if (imgUrl) {
+      const fig = el('figure', null, 'edition-art');
+      const img = el('img', null, 'edition-cover');
+      img.src = imgUrl;
+      img.alt = metadata?.name || record?.title || `${colName} #${query}`;
+      fig.append(img);
+      const extUrl = toSafeUrl(metadata?.external_url || '');
+      if (extUrl) fig.append(link('Open linked scripture / item', extUrl));
+      layout.append(fig);
+    }
+
+    const body = el('div');
+    body.append(el('h2', metadata?.name || record?.title || `${colName} #${query}`));
+    if (metadata?.description) body.append(el('p', metadata.description));
+    details(body, [
+      ['Collection', `${colName} (${collectionAddress})`],
+      ['Contract', addressLink(collectionAddress)],
+      ['Token ID', query],
+      ['Current owner', addressLink(owner)],
+      ['Token metadata URI', toSafeUrl(uri) && link(uri, resolveContentUrl(uri) || toSafeUrl(uri))],
+      ['Source record', recordId && link(recordId, '/record/' + recordId)],
+    ]);
+
+    if (isAddress(config.market)) {
+      const [listingId] = await viewCall(rpc, marketAbi, config.market, 'currentListing', [collectionAddress, query]).catch(() => [0n]);
+      if (listingId > 0n) {
+        const [col, tok, seller, price, state] = await viewCall(rpc, marketAbi, config.market, 'listings', [listingId]);
+        if (state === 1n && same(col, collectionAddress) && tok === BigInt(query) && same(seller, owner)) {
+          notice(body, `Listed for sale on Yugala Market: ${formatEther(price)} ${config.symbol}`);
+          const actionRow = el('div', null, 'market-actions');
+          const buyBtn = el('button', `Buy for ${formatEther(price)} ${config.symbol}`);
+          const cancelBtn = el('button', 'Cancel listing', 'secondary');
+          const status = el('p', null, 'form-status');
+          status.setAttribute('role', 'status');
+          buyBtn.addEventListener('click', () => {
+            buyBtn.disabled = true;
+            void (async () => {
+              try {
+                const wallet = await walletAccount(config);
+                const hash = await sendWalletTransaction(config, rpc, wallet, {
+                  from: wallet.account, to: config.market,
+                  data: marketAbi.encodeFunctionData('buy', [listingId]),
+                  value: toQuantity(price), chainId: toQuantity(config.chainId),
+                });
+                status.replaceChildren('Purchase submitted. ', txLink(hash));
+              } catch (e) { status.textContent = e?.shortMessage || e?.message || 'Purchase failed.'; }
+              finally { buyBtn.disabled = false; }
+            })();
+          });
+          cancelBtn.addEventListener('click', () => {
+            cancelBtn.disabled = true;
+            void (async () => {
+              try {
+                const wallet = await walletAccount(config, seller);
+                const hash = await sendWalletTransaction(config, rpc, wallet, {
+                  from: wallet.account, to: config.market,
+                  data: marketAbi.encodeFunctionData('cancel', [listingId]), chainId: toQuantity(config.chainId),
+                });
+                status.replaceChildren('Cancellation submitted. ', txLink(hash));
+              } catch (e) { status.textContent = e?.shortMessage || e?.message || 'Cancellation failed.'; }
+              finally { cancelBtn.disabled = false; }
+            })();
+          });
+          actionRow.append(buyBtn, cancelBtn);
+          body.append(actionRow, status);
+        }
+      } else {
+        body.append(link('List or trade on Yugala NFT Market', '/market#sell'));
+      }
+    }
+
+    layout.append(body);
+    section.append(layout);
+    if (record) renderRecord(section, recordId, record, metadata);
   });
 }
 async function registryRecord(recordId) {
@@ -368,62 +520,231 @@ async function registryRecord(recordId) {
     throw error;
   }
 }
-function showRegistry() {
-  page('Heritage registry', 'Scriptures, sacred artifacts, images, historical records and research published by Yugala’s registered wallet.');
+
+async function showDhanaWalletPage() {
+  page('Dhana Wallet · धना (KasturiChain Mantra v3)', 'Use Dhana Wallet directly in your browser (Desktop & Mobile PWA) or install the post-quantum hybrid extension (Ed25519 + ML-DSA-65).');
   const section = content();
-  verifiedView(section, async ({head}) => {
+
+  const webBox = el('div', null, 'box');
+  webBox.append(
+    el('h2', 'Instant Web Wallet & Mobile PWA (No Extension Required)'),
+    el('p', 'Create a निल१… wallet, import key.json, send NILA, inspect Satya NFTs, claim legacy 0x accounts, and bond Proof of Ṛta directly from any desktop or mobile browser. Private keys never leave your device.'),
+    (() => {
+      const a = el('a', 'Open Full-Screen Web Wallet (/dhana-web/)');
+      a.href = '/dhana-web/';
+      a.target = '_blank';
+      a.rel = 'noopener';
+      a.className = 'btn';
+      return a;
+    })(),
+    (() => {
+      const frame = document.createElement('iframe');
+      frame.src = '/dhana-web/';
+      frame.title = 'Dhana Web Wallet';
+      frame.style.cssText = 'width:100%;max-width:440px;height:620px;border:1px solid rgba(218,174,88,0.35);border-radius:14px;background:#0f1626;display:block;margin:16px auto 4px;';
+      return frame;
+    })()
+  );
+
+  const box = el('div', null, 'box');
+  box.append(
+    el('h2', 'Browser Extension Packages (Chrome / Brave / Edge / Firefox)'),
+    el('p', 'Dhana (धना) signs every transaction locally inside your browser using dual Ed25519 + NIST FIPS 204 ML-DSA-65 signatures (निल१… addresses). Compatible 100% with encrypted key.json files.'),
+    (() => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;margin:10px 0;';
+      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.0.5)');
+      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.0.5';
+      aChrome.download = 'dhana-wallet-extension.zip';
+      aChrome.className = 'btn';
+      const aFf = el('a', 'Download Firefox Add-on (.zip v1.0.5)');
+      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.0.5';
+      aFf.download = 'dhana-wallet-firefox.zip';
+      aFf.className = 'btn';
+      const aPriv = link('Privacy Policy', '/wallet/privacy');
+      aPriv.className = 'btn';
+      wrap.append(aChrome, aFf, aPriv);
+      return wrap;
+    })(),
+    el('ol', null, 'list')
+  );
+  const steps = box.querySelector('ol');
+  steps.append(
+    el('li', 'Download and extract dhana-wallet-extension.zip (or dhana-wallet-firefox.zip for Firefox).'),
+    el('li', 'In Chrome / Brave / Edge: open chrome://extensions, enable Developer mode, click "Load unpacked", and select the extracted folder.'),
+    el('li', 'In Firefox: open about:debugging#/runtime/this-firefox, click "Load Temporary Add-on…", and choose manifest.json (or use the signed store listing once published).'),
+    el('li', 'Create a new निल१… wallet or import your key.json + key.pass, or use the Instant Web Wallet above on any device.')
+  );
+  const connectBtn = el('button', 'Connect Installed Dhana Extension', 'btn');
+  const statusP = el('p', 'Extension status: checking window.dhana…', 'meta-line');
+  connectBtn.addEventListener('click', async () => {
+    try {
+      if (!window.dhana) throw new Error('Dhana Wallet extension not detected yet — install & reload this page, or use the Instant Web Wallet above.');
+      const acc = await window.dhana.connect();
+      statusP.textContent = `Connected: ${acc.address} · Balance: ${(Number(BigInt(acc.balance || '0')) / 1e18).toLocaleString('en-US')} NILA (Nonce ${acc.nonce})`;
+    } catch (err) {
+      statusP.textContent = err.message;
+    }
+  });
+  box.append(connectBtn, statusP);
+  section.append(webBox, box);
+  if (window.dhana) {
+    statusP.textContent = 'Dhana Wallet detected (window.dhana) — click Connect to inspect live balance.';
+  }
+}
+
+async function showDhanaPrivacyPage() {
+  page('Dhana Wallet · Privacy Policy', 'Privacy policy for the Dhana Wallet (धना) browser extension and web wallet for KasturiChain Mantra v3.');
+  const section = content();
+  const box = el('div', null, 'box');
+  box.append(
+    el('h2', 'Dhana Wallet (धना) Privacy Policy'),
+    el('p', 'Effective date: December 2026 · Registry: https://satya.yugala.org/wallet'),
+    el('h3', '1. Zero Data Collection & Local-Only Keys'),
+    el('p', 'Dhana Wallet generates and stores your cryptographic keys (Ed25519 + NIST FIPS 204 ML-DSA-65) strictly inside your browser. Your encrypted keystore (AES-256-GCM with scrypt KDF) and unlocked session keys are never transmitted to Yugala, KasturiChain, or any third-party server.'),
+    el('h3', '2. Legacy 0x Migration'),
+    el('p', 'When you use "Claim 0x" to migrate a legacy 0x account or recovery phrase, the EIP-712 signature is computed exclusively in memory inside your browser and cleared immediately after signing. Only the public legacy address and cryptographic signature are broadcast to the network.'),
+    el('h3', '3. Permissions Usage'),
+    el('p', '"storage" stores your AES-encrypted keystore, active public address, RPC URL setting, and RAM-only session unlock state locally in chrome.storage. "activeTab" and host permissions for yugala.org / satya.yugala.org / book.yugala.org enable injecting the window.dhana read-only account provider and communicating with your selected Mantra v3 RPC node (default: https://satya.yugala.org/mantra-api).'),
+    el('h3', '4. No Analytics, Ads, or Tracking'),
+    el('p', 'Dhana Wallet contains zero telemetry, analytics SDKs, cookies, third-party trackers, or remote code execution.'),
+    link('Back to Dhana Wallet', '/wallet')
+  );
+  section.append(box);
+}
+
+async function showMantraRegistry() {
+  page('Satya on Mantra (Post-Quantum Mainnet)', 'Verified heritage records, native NFTs, Proof of Ṛta state, and full scripture editions stored directly inside KasturiChain Mantra.');
+  const section = content();
+  const api = '/mantra-api/v1';
+  const read = async path => {
+    const response = await fetch(api + path, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!response.ok) throw new Error('Mantra node is unavailable.');
+    return response.json();
+  };
+  try {
+    const [status, catalog, rtaData, nftData, pendingData] = await Promise.all([
+      read('/status'),
+      read('/satya/records'),
+      read('/rta').catch(() => ({ rta: null })),
+      read('/nfts').catch(() => ({ nfts: [] })),
+      read('/legacy-pending').catch(() => ({ legacyPending: null })),
+    ]);
+    if (status.name !== 'Mantra' || !['2', '3'].includes(status.version) || !Array.isArray(catalog.records)) {
+      throw new Error('The Mantra node has not activated the Satya v2/v3 registry.');
+    }
+    const metaRows = [
+      ['Protocol', `Mantra v${status.version} (${status.mode}, ${status.threshold}/4 BFT · Ed25519 + ML-DSA-65)`],
+      ['Native block', number(status.height)],
+      ['Network ID', status.network],
+      ['State root', status.root],
+    ];
+    if (rtaData?.rta) {
+      metaRows.push(['Proof of Ṛta epochs', `${rtaData.rta.successfulEpochs} completed · next window #${rtaData.rta.anchor.epoch}`]);
+    }
+    if (Array.isArray(nftData?.nfts)) {
+      metaRows.push(['Native Satya NFTs', String(nftData.nfts.length)]);
+    }
+    if (pendingData?.legacyPending) {
+      metaRows.push(['Legacy claim cutoff', `Block ${number(pendingData.legacyPending.claimCutoffHeight)} (${pendingData.legacyPending.entries.length} pending)`]);
+    }
+    details(section, metaRows);
+    const records = el('ol', null, 'heritage-list');
+    for (const record of catalog.records) {
+      const item = el('li', null, 'heritage-item');
+      const info = el('div');
+      info.append(el('h2', record.title));
+      if (/^[0-9a-f]{64}$/.test(record.nativeEditionId ?? '')) {
+        info.append(link('Download complete UTF-8 text from Mantra', api + '/editions/' + record.nativeEditionId + '/text'));
+      }
+      if (isHash(record.transaction) && /^(0|[1-9][0-9]*)$/.test(record.block ?? '')) {
+        const original = el('p');
+        original.append(link('Original EVM publication block', '/mantra-history/v1/history/blocks/' + record.block));
+        info.append(original);
+      }
+      item.append(info);
+      records.append(item);
+    }
+    section.append(records);
+  } catch (error) {
+    notice(section, error.message, true);
+  }
+}
+
+function showRegistry() {
+  page('Heritage registry', 'Every scripture, sacred artifact, image, historical record and research work verified on KasturiChain.');
+  const section = content();
+  verifiedView(section, async () => {
     const publisher = await readRegistry(config, rpc);
     details(section, [['Registry', addressLink(config.registry)], ['Publisher', addressLink(publisher)]]);
-    const [counts, manifest] = await Promise.all([
-      Promise.all(kinds.map((_, kind) => registryCall(config, rpc, 'recordCount', [kind]))),
-      loadEditionManifest().catch(() => null),
+    const [records, editionAsset] = await Promise.all([
+      loadAllRegistryRecords(config, rpc),
+      loadEditionAsset(config, rpc),
     ]);
-    const gitaEdition = manifest ? await discoverEdition(config, rpc, manifest, head).catch(() => null) : null;
+    const hasEditionInRegistry = editionAsset && records.some(({record}) => same(record.contentSha256, editionAsset.editionSha));
     for (let kind = 0; kind < kinds.length; kind++) {
       const group = content(kinds[kind]);
-      const [count] = counts[kind];
-      const ids = [];
-      if (count > 0n) {
-        const first = count > 10n ? count - 10n : 0n;
-        const lookups = [];
-        for (let index = count - 1n; index >= first; index--) lookups.push(registryCall(config, rpc, 'recordAt', [kind, index]));
-        ids.push(...(await Promise.all(lookups)).map(([id]) => id));
+      const kindRecords = records.filter((entry) => entry.kind === kind);
+      const showEdition = kind === 0 && Boolean(editionAsset) && !hasEditionInRegistry;
+      if (!kindRecords.length && !showEdition) {
+        notice(group, 'No records have been published in this collection yet.');
+        continue;
       }
-      const records = await Promise.all(ids.map((id) => registryCall(config, rpc, 'getRecord', [id])));
-      const hasGitaInRegistry = kind === 0 && ids.some((id) => same(id, gitaRecord));
-      const showVerifiedEdition = kind === 0 && Boolean(gitaEdition) && !hasGitaInRegistry;
-      if (!records.length && !showVerifiedEdition) { notice(group, 'No records have been published in this collection.'); continue; }
-      const list = el('ol', null, 'entries');
-      if (showVerifiedEdition) {
-        const item = el('li');
-        item.append(
-          link(manifest.title, '/record/' + gitaRecord),
-          ' · ',
-          `${manifest.verses} ślokas · On-chain edition `,
-          compactLink(gitaEdition.address, '/address/' + gitaEdition.address),
-          ' · ',
-          link('Read & verify', '/gita'),
-        );
+      const list = el('ol', null, 'heritage-list');
+      if (showEdition) {
+        const item = el('li', null, 'heritage-item');
+        const imgUrl = resolveContentUrl(editionAsset.metadata?.image || '');
+        const thumb = imgUrl ? el('img', null, 'heritage-thumb') : el('div', 'Scripture', 'heritage-thumb empty');
+        if (imgUrl) { thumb.src = imgUrl; thumb.alt = editionAsset.metadata?.name || 'Edition cover'; thumb.loading = 'lazy'; }
+        const info = el('div');
+        info.append(el('span', 'Scripture Edition', 'badge'), el('span', 'ERC‑721 NFT', 'badge nft'));
+        const headRow = el('div');
+        headRow.append(link(editionAsset.metadata?.name || 'Śrīmad Bhagavad Gītā · Yugala', `/token/${editionAsset.contract}/1`));
+        info.append(headRow, el('p', `SHA-256 ${editionAsset.editionSha.slice(0, 14)}…`, 'meta-line'));
+        const rowLinks = el('div', null, 'link-row');
+        rowLinks.append(link('Cover NFT', `/token/${editionAsset.contract}/1`), link('Inspect contract', '/address/' + editionAsset.contract), link('Read & verify', '/gita'));
+        info.append(rowLinks);
+        item.append(thumb, info);
         list.append(item);
       }
-      records.forEach(([record], index) => {
-        const item = el('li');
-        item.append(link(record.title, '/record/' + ids[index]));
+      const metas = await Promise.all(kindRecords.map(({record}) => fetchMetadata(record.metadataUri)));
+      kindRecords.forEach(({id, record}, index) => {
+        const meta = metas[index];
+        const imgUrl = resolveContentUrl(meta?.image || (kind === 2 ? record.contentUri : ''));
+        const item = el('li', null, 'heritage-item');
+        const thumb = imgUrl ? el('img', null, 'heritage-thumb') : el('div', kinds[kind], 'heritage-thumb empty');
+        if (imgUrl) { thumb.src = imgUrl; thumb.alt = record.title; thumb.loading = 'lazy'; }
+        const info = el('div');
+        info.append(el('span', kinds[kind], 'badge'));
+        if (record.hasNft) info.append(el('span', 'ERC‑721 NFT', 'badge nft'));
+        const headRow = el('div');
+        headRow.append(link(record.title, '/record/' + id));
+        info.append(headRow, el('p', `${timestamp(record.publishedAt)} · SHA-256 ${record.contentSha256.slice(0, 14)}…`, 'meta-line'));
+        const rowLinks = el('div', null, 'link-row');
+        rowLinks.append(link('Verify & read', '/record/' + id));
+        if (record.hasNft) rowLinks.append(link('View NFT', '/token/' + BigInt(id).toString()));
+        const ext = toSafeUrl(meta?.external_url || '');
+        if (ext) rowLinks.append(link('External link', ext));
+        info.append(rowLinks);
+        item.append(thumb, info);
         list.append(item);
       });
       group.append(list);
     }
   });
 }
-function renderRecord(section, recordId, record) {
-  const source = toSafeUrl(record.contentUri);
-  const manifest = toSafeUrl(record.metadataUri);
+
+function renderRecord(section, recordId, record, meta = null) {
+  const source = resolveContentUrl(record.contentUri) || toSafeUrl(record.contentUri);
+  const manifest = resolveContentUrl(record.metadataUri) || toSafeUrl(record.metadataUri);
+  const ext = toSafeUrl(meta?.external_url || '');
   details(section, [['Collection', kinds[Number(record.kind)]], ['Record ID', recordId], ['Published at', timestamp(record.publishedAt)],
     ['SHA-256 of source file', record.contentSha256], ['Source', source && link(record.contentUri, source)],
     ['SHA-256 of metadata', record.metadataSha256 !== ZeroHash && record.metadataSha256 !== null ? record.metadataSha256 : null],
     ['Metadata', manifest && link(record.metadataUri, manifest)],
     ['Previous version', record.previousId !== ZeroHash ? link(record.previousId, '/record/' + record.previousId) : null],
-    ['NFT token ID', record.hasNft ? BigInt(recordId).toString() : null]]);
+    ['NFT token', record.hasNft ? link(BigInt(recordId).toString(), '/token/' + BigInt(recordId).toString()) : null],
+    ['Linked website', ext ? link(ext, ext) : null]]);
 }
 
 function showRecord(recordId) {
@@ -433,16 +754,19 @@ function showRecord(recordId) {
   verifiedView(section, async ({head}) => {
     await readRegistry(config, rpc);
     const record = await registryRecord(recordId);
-    if (!record) return notice(section,'This edition or record has not been published in the current registry.');
+    if (!record) return notice(section, 'This edition or record has not been published in the current registry.');
+    const [meta, txHash] = await Promise.all([
+      fetchMetadata(record.metadataUri),
+      findRecordPublishTx(config, rpc, recordId, head),
+    ]);
     section.append(el('h2', record.title));
-    renderRecord(section, recordId, record);
-    if (config.registryBlock == null) return;
-    const topic = registryInterface.getEvent('RecordPublished').topicHash;
-    const logs = await rpc('eth_getLogs', [{
-      address: config.registry, topics: [topic, recordId], fromBlock: toQuantity(config.registryBlock), toBlock: head.number,
-    }]).catch(() => null);
-    if (logs?.length === 1) section.append(link('Open the publication proof', '/proof?tx=' + logs[0].transactionHash));
-    else notice(section, 'A transaction hash is required to verify the publication event.');
+    if (meta?.description) section.append(el('p', meta.description));
+    renderRecord(section, recordId, record, meta);
+    const links = el('div', null, 'link-row');
+    if (txHash) links.append(link('Open publication proof & verification bundle', '/proof?tx=' + txHash));
+    if (record.hasNft) links.append(link('Open ERC‑721 NFT page', '/token/' + BigInt(recordId).toString()));
+    if (links.childElementCount) section.append(links);
+    await renderVerifiedSourceSection(section, record, el, link);
   });
 }
 
@@ -525,6 +849,10 @@ function showPublish() {
     const publisher = await readRegistry(config, rpc);
     details(section, [['Authorized publisher', addressLink(publisher)], ['Registry', addressLink(config.registry)]]);
     section.append(link('Heritage metadata schema for artifacts, history and research', '/heritage-metadata.schema.json'));
+    const packageParam = new URLSearchParams(location.search).get('package');
+    if (packageParam && /^\/editions\/[a-z0-9._-]+\.json$/i.test(packageParam)) {
+      await renderPackagePublisher(section, packageParam, publisher);
+    }
     const form = el('form', null, 'publish-form');
     const kindLabel = el('label', 'Collection');
     const kind = document.createElement('select');
@@ -549,7 +877,15 @@ function showPublish() {
     status.setAttribute('role', 'status');
     const submit = button(form, 'Sign and publish');
     section.append(form, status);
-    section.insertBefore(link('Publish the full Sanskrit Gītā and mint its cover','/gita'),form);
+    const fileDigestNote = el('p', null, 'meta-line');
+    form.after(fileDigestNote);
+    file.addEventListener('change', () => {
+      const f = file.files?.[0];
+      if (!f) { fileDigestNote.textContent = ''; return; }
+      void f.arrayBuffer().then((buf) => sha256(buf)).then((digest) => {
+        fileDigestNote.textContent = `Computed source SHA-256: ${digest}`;
+      }).catch(() => { fileDigestNote.textContent = ''; });
+    });
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -594,7 +930,244 @@ function showPublish() {
   });
 }
 
+async function renderPackagePublisher(section, packagePath, publisher) {
+  const box = el('div', null, 'edition-summary');
+  try {
+    const resp = await fetch(packagePath, {cache: 'no-store', signal: AbortSignal.timeout(8000)});
+    if (!resp.ok) throw new Error('Release package unavailable.');
+    const pkg = await resp.json();
+    if (!isHash(pkg.sourceDigest) || !isHash(pkg.coverDigest) || !isHash(pkg.metadataDigest)
+        || !pkg.sourceUri?.startsWith('ipfs://') || !pkg.coverUri?.startsWith('ipfs://') || !pkg.metadataUri?.startsWith('ipfs://')) {
+      throw new Error('Invalid publication package.');
+    }
+    const kindCode = Number(pkg.kind ?? 0);
+    const scriptureId = keccak256(AbiCoder.defaultAbiCoder().encode(['uint8', 'bytes32'], [kindCode, pkg.sourceDigest]));
+    const coverId = keccak256(AbiCoder.defaultAbiCoder().encode(['uint8', 'bytes32'], [2, pkg.coverDigest]));
+    const coverTokenId = BigInt(coverId).toString();
+    const [sRec, cRec] = await Promise.all([registryRecord(scriptureId), registryRecord(coverId)]);
+
+    const fig = el('figure', null, 'edition-art');
+    const img = el('img', null, 'edition-cover');
+    img.src = resolveContentUrl(pkg.coverUrl || pkg.coverUri);
+    img.alt = pkg.title;
+    fig.append(img);
+    box.append(fig);
+
+    const copy = el('div');
+    copy.append(el('h2', pkg.sanskritTitle ? `${pkg.sanskritTitle} · ${pkg.title}` : pkg.title));
+    details(copy, [
+      ['Source SHA-256', pkg.sourceDigest],
+      ['Cover SHA-256', pkg.coverDigest],
+      ['Source URI', pkg.sourceUri],
+      ['Cover URI', pkg.coverUri],
+      ['Metadata URI', pkg.metadataUri],
+      ['Scripture record', link(scriptureId, '/record/' + scriptureId)],
+      ['Cover NFT', link(coverTokenId, '/token/' + coverTokenId)],
+    ]);
+
+    const statusLine = el('p', null, 'form-status');
+    statusLine.setAttribute('role', 'status');
+    if (sRec && cRec) {
+      notice(copy, 'Already published on KasturiChain with ERC‑721 Cover NFT.');
+      const row = el('div', null, 'link-row');
+      row.append(link('Open verified text record', '/record/' + scriptureId), link('Open Cover NFT', '/token/' + coverTokenId), link('Heritage Registry', '/registry'));
+      copy.append(row);
+    } else if (await zeroFeeNetwork(rpc)) {
+      notice(copy, !sRec && !cRec ? 'Prepared package ready to sign once with your publisher wallet.' : 'One signature remaining to complete package.');
+      const btn = el('button', !sRec ? `Publish ${pkg.title} and mint cover NFT` : 'Mint cover NFT (ERC‑721)');
+      copy.append(btn, statusLine);
+      btn.addEventListener('click', () => {
+        btn.disabled = true;
+        statusLine.textContent = 'Verifying SHA-256 digests and wallet…';
+        void (async () => {
+          try {
+            const verifyBytes = async (u, expected, label) => {
+              const r = await fetch(resolveContentUrl(u), {cache: 'force-cache', signal: AbortSignal.timeout(300000)});
+              if (!r.ok || !same(await sha256(await r.arrayBuffer()), expected)) throw new Error(`${label} SHA-256 verification failed.`);
+            };
+            const verifyChunked = async (urls, expected, label) => {
+              const bufs = await Promise.all(urls.map(async (cu) => {
+                const r = await fetch(resolveContentUrl(cu), {cache: 'force-cache', signal: AbortSignal.timeout(180000)});
+                if (!r.ok) throw new Error(`${label} chunk download failed.`);
+                return new Uint8Array(await r.arrayBuffer());
+              }));
+              const joined = new Uint8Array(bufs.reduce((n, b) => n + b.byteLength, 0));
+              let off = 0;
+              for (const b of bufs) { joined.set(b, off); off += b.byteLength; }
+              if (!same(await sha256(joined.buffer), expected)) throw new Error(`${label} SHA-256 verification failed.`);
+            };
+            await Promise.all([
+              pkg.sourceChunkUrls?.length
+                ? verifyChunked(pkg.sourceChunkUrls, pkg.sourceDigest, 'Source text')
+                : verifyBytes(pkg.sourceCacheUrl || pkg.sourceUrl || pkg.sourceUri, pkg.sourceDigest, 'Source text'),
+              verifyBytes(pkg.coverUrl || pkg.coverUri, pkg.coverDigest, 'Cover artwork'),
+              verifyBytes(pkg.metadataUrl || pkg.metadataUri, pkg.metadataDigest, 'Cover metadata'),
+            ]);
+            const wallet = await walletAccount(config, publisher);
+            const waitTx = async (hash) => {
+              for (let i = 0; i < 40; i++) {
+                const rc = await rpc('eth_getTransactionReceipt', [hash]);
+                if (rc) { if (BigInt(rc.status) !== 1n) throw new Error('Transaction failed on KasturiChain.'); return rc; }
+                await new Promise((res) => setTimeout(res, 1500));
+              }
+              throw new Error('Timed out waiting for block confirmation.');
+            };
+            let latestTx = null;
+            if (!sRec) {
+              statusLine.textContent = 'Step 1/2: Confirm Sanskrit text publication in wallet…';
+              const sData = registryInterface.encodeFunctionData('publish', [
+                kindCode, pkg.sourceDigest, pkg.metadataDigest, ZeroHash, pkg.title, pkg.sourceUri, pkg.metadataUri, false,
+              ]);
+              latestTx = await sendWalletTransaction(config, rpc, wallet, {
+                from: publisher, to: config.registry, data: sData, chainId: toQuantity(config.chainId), gasPrice: '0x0',
+              });
+              statusLine.replaceChildren('Step 1/2 submitted. Waiting for confirmation… ', txLink(latestTx));
+              await waitTx(latestTx);
+            }
+            if (!cRec) {
+              statusLine.textContent = 'Step 2/2: Confirm Cover NFT mint in wallet…';
+              const cData = registryInterface.encodeFunctionData('publish', [
+                2, pkg.coverDigest, pkg.metadataDigest, ZeroHash, `${pkg.title} · Cover artwork`, pkg.coverUri, pkg.metadataUri, true,
+              ]);
+              latestTx = await sendWalletTransaction(config, rpc, wallet, {
+                from: publisher, to: config.registry, data: cData, chainId: toQuantity(config.chainId), gasPrice: '0x0',
+              });
+              statusLine.replaceChildren('Step 2/2 submitted. Waiting for confirmation… ', txLink(latestTx));
+              await waitTx(latestTx);
+            }
+            statusLine.replaceChildren('Published on KasturiChain! ', link('Open verified record', '/record/' + scriptureId), ' · ', link('Open Cover NFT', '/token/' + coverTokenId));
+            setTimeout(() => location.reload(), 1200);
+          } catch (error) {
+            statusLine.textContent = error?.shortMessage || error?.message || 'Publication failed.';
+            btn.disabled = false;
+          }
+        })();
+      });
+    } else {
+      notice(copy, 'Zero-fee network mode is required for scripture publication.');
+    }
+    box.append(copy);
+    section.insertBefore(box, section.querySelector('form'));
+  } catch (error) {
+    notice(section, error.message || 'Could not load package.', true);
+  }
+}
+
+async function showMantraPublish() {
+  page('Publish to KasturiChain Mantra v3', 'Chunk, seal, and publish a full Sanskrit scripture edition and Satya NFT on-chain using your Dhana Wallet (Ed25519 + ML-DSA-65).');
+  const section = content();
+  try {
+    const res = await fetch('/mantra-api/v1/status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!res.ok) throw new Error('Mantra node unreachable.');
+    const st = await res.json();
+    details(section, [
+      ['Protocol', `Mantra v${st.version} (${st.mode} ${st.threshold}/4)`],
+      ['Current block', number(st.height)],
+      ['Network ID', st.network],
+      ['Signer', 'Dhana Wallet (window.dhana · निल१…)'],
+    ]);
+  } catch (err) {
+    notice(section, err.message || 'Could not reach Mantra v3 node.', true);
+  }
+
+  const form = el('form', null, 'publish-form');
+  const title = field(form, 'Edition title (Sanskrit / IAST)', 'title', 'text', true);
+  title.maxLength = 240;
+  const author = field(form, 'Author / Vedic Śākhā (optional)', 'author', 'text', false);
+  author.maxLength = 240;
+  const srcFile = field(form, 'Source UTF-8 file (.json / .txt)', 'source', 'file', true);
+  const srcUri = field(form, 'Published source URI (https://... or ipfs://...)', 'sourceUri', 'text', true);
+  const metaFile = field(form, 'Metadata JSON file', 'metadata', 'file', true);
+  metaFile.accept = 'application/json,.json';
+  const metaUri = field(form, 'Published metadata URI (https://... or ipfs://...)', 'metadataUri', 'text', true);
+  const coverFile = field(form, 'Cover artwork file (optional, sets coverSha256)', 'cover', 'file', false);
+  const mintNft = field(form, 'Mint Satya NFT for this edition', 'mintNft', 'checkbox');
+  mintNft.checked = true;
+  mintNft.parentElement.classList.add('check');
+  const status = el('p', null, 'form-status');
+  status.setAttribute('role', 'status');
+  const submit = button(form, 'Sign & Publish with Dhana Wallet');
+  section.append(form, status);
+
+  if (!window.dhana) {
+    notice(section, 'Install & unlock Dhana Wallet extension first (or reload this page after installing from /wallet).');
+  }
+
+  const u8ToBase64 = u8 => {
+    let bin = '';
+    for (let i = 0; i < u8.length; i += 0x8000) {
+      bin += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  };
+
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault();
+    submit.disabled = true;
+    status.textContent = 'Preparing edition & opening Dhana Wallet approval…';
+    try {
+      if (!window.dhana?.publishEdition) {
+        throw new Error('Update Dhana Wallet extension to v1.0.5+ and reload this page.');
+      }
+      const sUri = srcUri.value.trim();
+      const mUri = metaUri.value.trim();
+      if (!toSafeUrl(sUri) || !toSafeUrl(mUri)) throw new Error('Enter valid https:// or ipfs:// URIs.');
+      const sBuf = new Uint8Array(await srcFile.files[0].arrayBuffer());
+      const mBuf = await metaFile.files[0].arrayBuffer();
+      const metadataSha256 = await sha256(mBuf);
+      const coverSha256 = coverFile.files?.[0] ? await sha256(await coverFile.files[0].arrayBuffer()) : null;
+
+      const res = await window.dhana.publishEdition({
+        title: title.value.trim(),
+        author: author.value.trim(),
+        sourceBytesBase64: u8ToBase64(sBuf),
+        metadataSha256,
+        sourceUri: sUri,
+        metadataUri: mUri,
+        coverSha256,
+        mintNft: Boolean(mintNft.checked),
+      });
+      status.replaceChildren(
+        `Published on Mantra v3 at block #${res.publishHeight}! Edition: ${res.editionId.slice(0, 16)}… · `,
+        link('View on Satya Registry', '/mantra')
+      );
+    } catch (err) {
+      status.textContent = err.message || 'Publication failed.';
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
 async function start() {
+  const cleanPath = location.pathname.replace(/\/$/, '');
+
+  if (cleanPath === '/wallet/privacy') {
+    await showDhanaPrivacyPage();
+    return;
+  }
+  if (cleanPath === '/wallet') {
+    await showDhanaWalletPage();
+    return;
+  }
+  if (cleanPath === '/publish') {
+    await showMantraPublish();
+    return;
+  }
+  if (cleanPath === '/mantra' || cleanPath === '' || cleanPath === '/registry') {
+    let isMarket = false;
+    try {
+      const response = await fetch('/network.json', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+      if (response.ok) {
+        config = await response.json();
+        isMarket = config?.marketSite === location.origin;
+      }
+    } catch {}
+    if (!isMarket) {
+      await showMantraRegistry();
+      return;
+    }
+  }
   try {
     const response = await fetch('/network.json', {cache: 'no-store', signal:AbortSignal.timeout(8000)});
     if (response.ok) config = await response.json();
@@ -606,12 +1179,12 @@ async function start() {
   network = config ? inspectNetwork(config, rpc).then((value) => ({value}), (error) => ({error})) :
     Promise.resolve({error: new Error('Network configuration is unavailable.')});
 
-  const [, route, argument, tokenId] = location.pathname.split('/');
+  const [, route, argument, tokenId, chapter, verse, ...rest] = location.pathname.replace(/\/$/, '').split('/');
   const editionContext={config,rpc,el,link,page,content,notice,details,field,button,verifiedView,gitaRecord};
   if (marketHost) {
     const nav=document.querySelector('.masthead nav');
-    nav.replaceChildren(link('Market','/'),link('Mint NFT','/#mint'),link('Satya Scan',config.explorer),
-      link('Bhagavad Gītā',config.explorer+'/gita'));
+    nav.replaceChildren(link('NFT Gallery','/'),link('Mint NFT','/#mint'),link('Sell NFT','/#sell'),
+      link('Heritage Registry',config.explorer+'/registry'),link('Satya Scan',config.explorer));
     const brand=document.querySelector('.brand span');
     brand.replaceChildren(el('b','युगल'),' Yugala NFT');
   }
@@ -620,6 +1193,7 @@ async function start() {
   else if (route === 'blocks') { page('Blocks'); verifiedView(content(), listBlocks); }
   else if (route === 'txs') showTransactions();
   else if (route === 'network') showNetwork();
+  else if (['pay','ai-services','developers','status'].includes(route)) commerceRoute(route,editionContext,argument);
   else if (route === 'block' && argument) showBlock(argument);
   else if (route === 'tx' && argument) showTx(argument);
   else if (route === 'address' && argument) showAddress(argument);
@@ -627,6 +1201,8 @@ async function start() {
   else if (route === 'registry') showRegistry();
   else if (route === 'record' && same(argument,gitaRecord)) editionRoute('verify',editionContext);
   else if (route === 'record' && argument) showRecord(argument);
+  else if (route === 'gita' && argument === 'edition') showVerseProof(editionContext, tokenId, chapter, verse, rest);
+  else if (route === 'lakshmi-tantram') lakshmiRoute(editionContext);
   else if (route === 'gita' || route === 'market') editionRoute(route,editionContext);
   else if (route === 'verify') {
     const query=new URLSearchParams(location.search);

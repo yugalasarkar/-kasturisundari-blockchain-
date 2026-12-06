@@ -1,0 +1,7 @@
+{
+  "forkBlock": 160000,
+  "engine": "0x74bb60cd6bd75eace4178ac7289cfeee0a50028b",
+  "engineCodeHash": "0x7bf2792928c228223cb5f0dda0cd2c5e7fcbd7d6bd715f7c87c39b0ee421c8d2",
+  "registry": "0xc5377d84a4f082434a183ff262cdec971e499c45",
+  "validators": "0xff926fbc64919884a5717626a05eaba88c500aa7"
+}

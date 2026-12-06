@@ -1,0 +1,16 @@
+.commerce-language { margin-bottom: 1rem; text-align: right; font-size: .88rem; }
+.commerce-form { max-width: 560px; }
+.commerce-form button { justify-self: start; }
+.commerce-invoice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: clamp(1rem, 3vw, 2.6rem); }
+.commerce-qr { display: grid; align-content: start; justify-items: center; gap: .65rem; }
+.commerce-qr img { display: block; max-width: 100%; height: auto; border: 1px solid #e1d6c2; border-radius: 10px; }
+.checkout-amount { margin: .2rem 0 1rem; font: 500 clamp(1.8rem, 5vw, 3.1rem)/1.12 Georgia,serif; }
+.commerce-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 1.1rem 0; }
+.commerce-terms { border-top: 1px solid #e1d6c2; padding-top: .8rem; }
+.commerce-terms summary { cursor: pointer; font-weight: 650; }
+.commerce-testnet { margin: .6rem 0; font-size: .86rem; font-weight: 650; }
+.ocr-text { padding: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid #e1d6c2; border-radius: .45rem; }
+@media (max-width: 590px) {
+  .commerce-invoice { grid-template-columns: minmax(0,1fr); }
+  .commerce-qr { justify-items: start; }
+}

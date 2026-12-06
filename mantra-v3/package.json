@@ -1,0 +1,52 @@
+{
+  "name": "kasturichain-proof-of-rta",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "audit:read": "node scripts/preflight.cjs",
+    "corpus": "node scripts/corpus.cjs",
+    "upgrade:prepare": "node scripts/prepare.cjs",
+    "miner": "node scripts/miner.cjs",
+    "lab": "hardhat compile && node lab/run.cjs",
+    "upgrade:deploy": "node scripts/deploy.cjs",
+    "upgrade:verify": "node scripts/verify-genesis.cjs",
+    "attest": "node scripts/attest.cjs",
+    "bench:gas": "hardhat run scripts/bench-gas.cjs",
+    "panini": "node panini/cli.cjs",
+    "panini:demo": "hardhat run panini/demo.cjs",
+    "panini:besu": "hardhat compile && node lab/run.cjs --panini",
+    "panini:native": "node panini/native-cli.cjs",
+    "panini:node": "node panini/node-cli.cjs",
+    "mantra": "node panini/cli.cjs",
+    "mantra:demo": "hardhat run panini/demo.cjs",
+    "mantra:besu": "hardhat compile && node lab/run.cjs --panini",
+    "mantra:native": "node panini/native-cli.cjs",
+    "mantra:node": "node panini/node-cli.cjs",
+    "mantra:single-lab": "node panini/single-lab.cjs",
+    "mantra:inventory": "node migration/inventory.cjs",
+    "mantra:archive": "node migration/archive.cjs",
+    "mantra:plan": "node migration/plan.cjs",
+    "mantra:bind": "node migration/bindings.cjs",
+    "mantra:gateway": "node migration/gateway.cjs",
+    "mantra:books": "node migration/books.cjs",
+    "mantra:quorum-lab": "node panini/quorum-lab.cjs",
+    "mantra:cutover": "node migration/cutover.cjs"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "5.4.0",
+    "ethers": "6.17.0"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ethers": "3.1.2",
+    "fast-check": "4.5.3",
+    "hardhat": "2.30.0",
+    "solc": "0.8.24"
+  },
+  "overrides": {
+    "tmp": "0.2.7",
+    "serialize-javascript": "7.1.4"
+  }
+}

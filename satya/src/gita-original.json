@@ -1,0 +1,22 @@
+{
+  "transaction": "0x68c047e51bf1bf044db71e54b74723805c31186f38013943e94c8cab21824c14",
+  "edition": "0xc29188a6e34c549138a198e6e31e9a2910b2cfba",
+  "block": 200,
+  "publisher": "0xe01262D7D8E37c6BF36d6B52B2acf469B165a417",
+  "genesisHash": "0x1a6c9aeaf0ed49a61609d6fb0f5cc9f1128f254d7415c4848a82c6e77e746985",
+  "chainId": 108108,
+  "market": "0x6484d3e113be9dea6532b9d2d2a8693b930841c2",
+  "manifest": {
+    "title": "Śrīmad Bhagavad Gītā",
+    "sourceDigest": "0x899ed97177c9b3a4f108b9bfa8feac573ab907f6e517ef2f0a20596237d5909f",
+    "archiveDigest": "0xbe9da58bdc3140bf1f0170e0b488e1a560c2dfa470eae4fb556edd3d8094841d",
+    "coverDigest": "0x89131ce137921dd3d5887a4f60ca54946619bfcbb188066b19063a6889ccc4ad",
+    "coverUri": "ipfs://bafybeiclzvzkby77jz56tgkjgqlxqqlqeoutezsvhvxfxqxcm4vhha3yoy",
+    "coverUrl": "/edition-art/gita-cover.png",
+    "metadataUri": "ipfs://bafkreihkcitaqlv4wmetqltxaffjuoxszmm3aulwj6su6dtgdgho7h2kva",
+    "metadataUrl": "/edition-art/gita-cover.metadata.json",
+    "archiveUrl": "/editions/bhagavad-gita.sanskrit.br",
+    "chapters": 18,
+    "verses": 701
+  }
+}

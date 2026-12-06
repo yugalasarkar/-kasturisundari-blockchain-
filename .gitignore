@@ -2,8 +2,15 @@ node_modules/
 dist/
 build/
 artifacts/
+cache/
 data/
+out/
+lab/
+miner-wallet/
 *.signed
 *.pem
 *.key
+*.pass
+key.json
+*.sqlite
 .env*

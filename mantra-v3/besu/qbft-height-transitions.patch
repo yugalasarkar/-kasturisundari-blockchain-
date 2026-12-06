@@ -1,0 +1,73 @@
+--- a/ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/ProtocolSpecAdapters.java
++++ b/ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/ProtocolSpecAdapters.java
+@@ -24,10 +24,27 @@
+ public class ProtocolSpecAdapters {
+ 
+   final Map<Long, Function<ProtocolSpecBuilder, ProtocolSpecBuilder>> modifiers;
++  private final boolean blockNumberAdapters;
+ 
+   public ProtocolSpecAdapters(
+       final Map<Long, Function<ProtocolSpecBuilder, ProtocolSpecBuilder>> modifiers) {
++    this(modifiers, false);
++  }
++
++  private ProtocolSpecAdapters(
++      final Map<Long, Function<ProtocolSpecBuilder, ProtocolSpecBuilder>> modifiers,
++      final boolean blockNumberAdapters) {
+     this.modifiers = modifiers;
++    this.blockNumberAdapters = blockNumberAdapters;
++  }
++
++  public static ProtocolSpecAdapters forBftBlockNumbers(
++      final Map<Long, Function<ProtocolSpecBuilder, ProtocolSpecBuilder>> modifiers) {
++    return new ProtocolSpecAdapters(modifiers, true);
++  }
++
++  boolean usesBlockNumbers() {
++    return blockNumberAdapters;
+   }
+ 
+   public static ProtocolSpecAdapters create(
+--- a/ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/ProtocolScheduleBuilder.java
++++ b/ethereum/core/src/main/java/org/hyperledger/besu/ethereum/mainnet/ProtocolScheduleBuilder.java
+@@ -101,6 +101,18 @@
+     final Map<HardforkId, Long> completeMileStoneList = buildFullMilestoneMap(mileStones);
+     protocolSchedule.setMilestones(completeMileStoneList);
+ 
++    final boolean bftBlockTransitions =
++        protocolSpecAdapters.usesBlockNumbers()
++            && protocolSpecAdapters.stream().anyMatch(entry -> entry.getKey() > 0);
++    if (bftBlockTransitions
++        && mileStones.stream()
++            .anyMatch(
++                entry ->
++                    entry.milestoneType() == MilestoneType.TIMESTAMP
++                        && entry.blockIdentifier() > 0)) {
++      throw new IllegalArgumentException(
++          "BFT block transitions require all configured execution timestamps to be zero");
++    }
+     final NavigableMap<Long, BuilderMapEntry> builders = buildFlattenedMilestoneMap(mileStones);
+ 
+     // At this stage, all milestones are flagged with the correct modifier, but ProtocolSpecs must
+@@ -118,7 +130,9 @@
+                     modifierBlock,
+                     new BuilderMapEntry(
+                         parent.hardforkId,
+-                        parent.milestoneType,
++                        bftBlockTransitions && modifierBlock > 0
++                            ? MilestoneType.BLOCK_NUMBER
++                            : parent.milestoneType,
+                         modifierBlock,
+                         parent.builder(),
+                         entry.getValue()));
+--- a/consensus/common/src/main/java/org/hyperledger/besu/consensus/common/bft/BaseBftProtocolScheduleBuilder.java
++++ b/consensus/common/src/main/java/org/hyperledger/besu/consensus/common/bft/BaseBftProtocolScheduleBuilder.java
+@@ -93,7 +93,7 @@
+                     forkSpec.getBlock(),
+                     builder -> applyBftChanges(builder, forkSpec.getValue(), bftExtraDataCodec)));
+ 
+-    final ProtocolSpecAdapters specAdapters = new ProtocolSpecAdapters(specMap);
++    final ProtocolSpecAdapters specAdapters = ProtocolSpecAdapters.forBftBlockNumbers(specMap);
+ 
+     final ProtocolSchedule protocolSchedule =
+         new ProtocolScheduleBuilder(

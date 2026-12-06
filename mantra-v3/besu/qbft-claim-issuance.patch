@@ -1,0 +1,128 @@
+--- a/config/src/main/java/org/hyperledger/besu/config/QbftConfigOptions.java
++++ b/config/src/main/java/org/hyperledger/besu/config/QbftConfigOptions.java
+@@ -19,6 +19,12 @@
+ 
+ /** The interface Qbft config options. */
+ public interface QbftConfigOptions extends BftConfigOptions {
++  record RtaIssuance(String engine, String codeHash) {}
++
++  default Optional<RtaIssuance> getRtaIssuance() {
++    return Optional.empty();
++  }
++
+ 
+   /**
+    * Gets validator contract address.
+--- a/config/src/main/java/org/hyperledger/besu/config/QbftFork.java
++++ b/config/src/main/java/org/hyperledger/besu/config/QbftFork.java
+@@ -22,6 +22,15 @@
+ 
+ /** The Qbft fork. */
+ public class QbftFork extends BftFork {
++  public Optional<QbftConfigOptions.RtaIssuance> getRtaIssuance() {
++    final Optional<String> engine = JsonUtil.getString(forkConfigRoot, "rtaissuanceengine");
++    final Optional<String> hash = JsonUtil.getString(forkConfigRoot, "rtaissuancecodehash");
++    if (engine.isPresent() != hash.isPresent()) {
++      throw new IllegalArgumentException("Rta issuance requires both engine and code hash");
++    }
++    return engine.map(address -> new QbftConfigOptions.RtaIssuance(address, hash.orElseThrow()));
++  }
++
+ 
+   /** The enum Validator selection mode. */
+   public enum VALIDATOR_SELECTION_MODE {
+--- a/consensus/qbft/src/main/java/org/hyperledger/besu/consensus/qbft/MutableQbftConfigOptions.java
++++ b/consensus/qbft/src/main/java/org/hyperledger/besu/consensus/qbft/MutableQbftConfigOptions.java
+@@ -27,6 +27,7 @@
+  */
+ public class MutableQbftConfigOptions extends MutableBftConfigOptions implements QbftConfigOptions {
+   private Optional<String> validatorContractAddress;
++  private Optional<RtaIssuance> rtaIssuance;
+ 
+   /**
+    * Instantiates a new Mutable qbft config options.
+@@ -35,6 +36,7 @@
+    */
+   public MutableQbftConfigOptions(final QbftConfigOptions qbftConfigOptions) {
+     super(qbftConfigOptions);
++    this.rtaIssuance = qbftConfigOptions.getRtaIssuance();
+     this.validatorContractAddress =
+         qbftConfigOptions.getValidatorContractAddress().map(String::toLowerCase);
+   }
+@@ -54,6 +56,15 @@
+   }
+ 
+   @Override
++  public Optional<RtaIssuance> getRtaIssuance() {
++    return rtaIssuance;
++  }
++
++  public void setRtaIssuance(final RtaIssuance issuance) {
++    rtaIssuance = Optional.of(issuance);
++  }
++
++  @Override
+   public OptionalLong getStartBlock() {
+     return OptionalLong.empty();
+   }
+--- a/consensus/qbft/src/main/java/org/hyperledger/besu/consensus/qbft/QbftForksSchedulesFactory.java
++++ b/consensus/qbft/src/main/java/org/hyperledger/besu/consensus/qbft/QbftForksSchedulesFactory.java
+@@ -79,6 +79,7 @@
+       }
+     }
+ 
++    fork.getRtaIssuance().ifPresent(bftConfigOptions::setRtaIssuance);
+     return bftConfigOptions;
+   }
+ }
+--- a/consensus/qbft/src/main/java/org/hyperledger/besu/consensus/qbft/QbftProtocolScheduleBuilder.java
++++ b/consensus/qbft/src/main/java/org/hyperledger/besu/consensus/qbft/QbftProtocolScheduleBuilder.java
+@@ -27,6 +27,7 @@
+ import org.hyperledger.besu.ethereum.core.MiningConfiguration;
+ import org.hyperledger.besu.ethereum.mainnet.BalConfiguration;
+ import org.hyperledger.besu.ethereum.mainnet.BlockHeaderValidator;
++import org.hyperledger.besu.ethereum.mainnet.BlockRewardProcessor;
+ import org.hyperledger.besu.ethereum.mainnet.feemarket.BaseFeeMarket;
+ import org.hyperledger.besu.ethereum.mainnet.feemarket.FeeMarket;
+ import org.hyperledger.besu.evm.internal.EvmConfiguration;
+@@ -173,6 +174,18 @@
+   }
+ 
+   @Override
++  protected BlockRewardProcessor rewardProcessor(final BftConfigOptions config) {
++    return ((QbftConfigOptions) config)
++        .getRtaIssuance()
++        .<BlockRewardProcessor>map(issuance -> {
++          checkArgument(config.getBlockRewardWei().signum() == 0,
++              "Rta claim issuance requires zero unconditional block reward");
++          return new RtaClaimRewardProcessor(issuance.engine(), issuance.codeHash());
++        })
++        .orElseGet(() -> super.rewardProcessor(config));
++  }
++
++  @Override
+   protected BlockHeaderValidator.Builder createBlockHeaderRuleset(
+       final BftConfigOptions config, final FeeMarket feeMarket) {
+     checkArgument(
+--- a/consensus/common/src/main/java/org/hyperledger/besu/consensus/common/bft/BaseBftProtocolScheduleBuilder.java
++++ b/consensus/common/src/main/java/org/hyperledger/besu/consensus/common/bft/BaseBftProtocolScheduleBuilder.java
+@@ -127,6 +127,10 @@
+   protected abstract BlockHeaderValidator.Builder createBlockHeaderRuleset(
+       final BftConfigOptions config, final FeeMarket feeMarket);
+ 
++  protected BlockRewardProcessor rewardProcessor(final BftConfigOptions config) {
++    return BlockRewardProcessor.of(Wei.of(config.getBlockRewardWei()));
++  }
++
+   private ProtocolSpecBuilder applyBftChanges(
+       final ProtocolSpecBuilder builder,
+       final BftConfigOptions configOptions,
+@@ -154,7 +158,7 @@
+         // any behaviour conditioned on ProtocolSpec.isPoS() would wrongly follow the PoS path.
+         .isPoS(false)
+         .blockHeaderFunctions(BftBlockHeaderFunctions.forOnchainBlock(bftExtraDataCodec))
+-        .blockRewardProcessor(BlockRewardProcessor.of(Wei.of(configOptions.getBlockRewardWei())))
++        .blockRewardProcessor(rewardProcessor(configOptions))
+         .withdrawalsValidator(new WithdrawalsValidator.NotApplicableWithdrawals())
+         .miningBeneficiaryCalculator(
+             header -> configOptions.getMiningBeneficiary().orElseGet(header::getCoinbase))

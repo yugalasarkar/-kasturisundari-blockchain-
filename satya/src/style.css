@@ -157,3 +157,25 @@ button.secondary { color:var(--ink); background:#eee7d5; border-color:var(--bord
   .edition-art { width:min(64vw,17rem); }
 }
 .market-thumbnail { width:100%; aspect-ratio:1.15; object-fit:contain; background:#ede6d5; border-radius:.3rem; }
+.overview-heritage { grid-column:1 / -1; }
+.heritage-list { list-style:none; padding:0; margin:.5rem 0 1rem; display:grid; gap:.75rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); }
+.heritage-item { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.85rem; align-items:start; padding:.85rem; border:1px solid #e4dac7; border-radius:.35rem; background:#fcfaf3; }
+.heritage-thumb { width:4.2rem; height:5.4rem; object-fit:cover; border-radius:.25rem; border:1px solid #d4c8ae; background:#ede6d5; }
+.heritage-thumb.empty { display:grid; place-items:center; color:var(--gold); font:650 .78rem Georgia,serif; text-align:center; padding:.25rem; }
+.badge { display:inline-block; font-size:.73rem; font-weight:700; letter-spacing:.02em; padding:.15rem .45rem; border-radius:.2rem; background:#ece3d0; color:#5a411f; margin-inline-end:.45rem; }
+.badge.nft { background:#e2ede8; color:#184a40; }
+.badge.sale { background:#fbe6c4; color:#6e4211; }
+.meta-line { font-size:.86rem; color:var(--muted); margin:.25rem 0; }
+.link-row { display:flex; flex-wrap:wrap; gap:.45rem .85rem; align-items:center; margin-top:.45rem; font-size:.9rem; }
+.market-toolbar { display:flex; flex-wrap:wrap; gap:.65rem; align-items:center; justify-content:space-between; margin-block:.6rem 1rem; }
+.filter-tabs { display:flex; flex-wrap:wrap; gap:.45rem; }
+.filter-tabs button { background:#efe8d7; color:var(--ink); border-color:var(--border); min-height:2.3rem; padding:.35rem .75rem; font-size:.9rem; }
+.filter-tabs button[aria-pressed="true"] { background:var(--indigo); color:#fff4dd; border-color:var(--indigo); }
+.market-card { display:grid; gap:.45rem; align-content:start; }
+.market-card .edition-cover { max-width:100%; max-height:17rem; width:auto; margin-inline:auto; border-radius:.25rem; }
+.market-actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.25rem; }
+.market-actions button.secondary, button.secondary { background:#efe8d7; color:var(--ink); border-color:var(--border); }
+.market-actions button.secondary:hover, button.secondary:hover { background:#e3d9c3; }
+.wallet-owned-list { display:flex; flex-wrap:wrap; gap:.5rem; margin-bottom:.75rem; }
+.token-layout { display:grid; grid-template-columns:minmax(13rem,21rem) minmax(0,1fr); gap:1.5rem; align-items:start; }
+@media (max-width:46rem) { .token-layout { grid-template-columns:1fr; } }
