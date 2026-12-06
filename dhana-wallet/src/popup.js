@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import {
   ACCOUNT_RE, DEFAULT_RPC,
   generateWallet, encryptKeystore, decryptKeystore, sealTransaction,
@@ -17,6 +18,11 @@ let state = {
   account: null,
   nfts: [],
   history: [],
+  contacts: [],
+  showQr: false,
+  showContacts: false,
+  qrSvgText: '',
+  qrForAddress: '',
   rta: null,
   legacyPending: null,
   pendingApproval: null,
@@ -73,9 +79,10 @@ async function sessionSet(obj) { await store.sessionSet(obj); }
 async function sessionRemove(keys) { await store.sessionRemove(keys); }
 
 async function loadStorage() {
-  const res = await store.localGet(['keystore', 'rpcUrl', 'activeAddress']);
+  const res = await store.localGet(['keystore', 'rpcUrl', 'activeAddress', 'contacts']);
   if (res.rpcUrl) state.rpcUrl = res.rpcUrl;
   if (res.keystore) state.keystore = res.keystore;
+  if (Array.isArray(res.contacts)) state.contacts = res.contacts;
   const sess = await store.sessionGet([SESSION_KEY, TAB_SESSION_KEY, 'pendingApproval']);
   if (sess.pendingApproval) state.pendingApproval = sess.pendingApproval;
   if (sess[SESSION_KEY] && state.keystore) {
@@ -94,25 +101,65 @@ async function apiGet(path) {
   return res.json();
 }
 
-async function refreshChain() {
+async function checkIncomingAlerts(addr, entries) {
+  if (!entries.length) return false;
+  const stored = await store.localGet(['seenIncoming']);
+  const seenMap = stored.seenIncoming && typeof stored.seenIncoming === 'object' ? stored.seenIncoming : {};
+  const known = seenMap[addr];
+  const allIds = entries.map(e => e.id).slice(0, 100);
+  if (!Array.isArray(known)) {
+    seenMap[addr] = allIds;
+    await store.localSet({ seenIncoming: seenMap });
+    return false;
+  }
+  const knownSet = new Set(known);
+  const fresh = entries.filter(e =>
+    !knownSet.has(e.id) && e.ok && e.sender !== addr &&
+    (e.kind === 'send' || e.kind === 'nft-transfer' || e.kind === 'rta-claim' || e.kind === 'legacy-claim')
+  );
+  seenMap[addr] = [...new Set([...allIds, ...known])].slice(0, 100);
+  await store.localSet({ seenIncoming: seenMap });
+  if (!fresh.length) return false;
+  const latest = fresh[0];
+  const msg = latest.kind === 'nft-transfer'
+    ? `Incoming Satya NFT #${(latest.tokenId || '').slice(0, 12)}… received!`
+    : `Received +${latest.amount ? formatNila(latest.amount) : '0'} NILA!`;
+  state.notice = { type: 'ok', text: msg };
+  if (globalThis.Notification?.permission === 'granted') {
+    try { new Notification('Dhana Wallet · धना', { body: msg, icon: './icons/icon128.png' }); } catch {}
+  }
+  return true;
+}
+
+async function refreshChain({ poll = false } = {}) {
   if (!state.wallet) return;
+  const addr = state.wallet.address;
   try {
+    const prevHeight = state.nodeStatus?.height;
+    const prevBal = state.account?.balance;
     const [st, acc, nftRes, histRes, rtaRes, pendRes] = await Promise.all([
       apiGet('/v1/status'),
-      apiGet(`/v1/account?address=${encodeURIComponent(state.wallet.address)}`),
+      apiGet(`/v1/account?address=${encodeURIComponent(addr)}`),
       apiGet('/v1/nfts').catch(() => ({ nfts: [] })),
-      apiGet(`/v1/history?address=${encodeURIComponent(state.wallet.address)}&limit=50`).catch(() => ({ entries: [] })),
+      apiGet(`/v1/history?address=${encodeURIComponent(addr)}&limit=50`).catch(() => ({ entries: [] })),
       apiGet('/v1/rta').catch(() => ({ rta: null })),
       apiGet('/v1/legacy-pending').catch(() => ({ legacyPending: null })),
     ]);
     state.nodeStatus = st;
     state.account = acc;
-    state.nfts = (nftRes.nfts || []).filter(([, n]) => n.owner === state.wallet.address);
+    state.nfts = (nftRes.nfts || []).filter(([, n]) => n.owner === addr);
     state.history = histRes.entries || [];
     state.rta = rtaRes.rta;
     state.legacyPending = pendRes.legacyPending;
+    const alerted = await checkIncomingAlerts(addr, state.history);
+    const activeTag = document.activeElement?.tagName;
+    const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+    if (!poll) return;
+    if ((alerted || st.height !== prevHeight || acc.balance !== prevBal) && !typing) {
+      render();
+    }
   } catch (err) {
-    state.notice = { type: 'err', text: 'Node connection failed: ' + err.message };
+    if (!poll) state.notice = { type: 'err', text: 'Node connection failed: ' + err.message };
   }
 }
 
@@ -334,65 +381,174 @@ function renderOnboarding() {
   return card;
 }
 
+function makeContactPicker(targetInput) {
+  if (!state.contacts.length) return null;
+  const sel = h('select', {
+    onChange: e => {
+      if (e.target.value) targetInput.value = e.target.value;
+    },
+  });
+  sel.append(h('option', { value: '' }, 'Quick-pick saved contact…'));
+  for (const c of state.contacts) {
+    sel.append(h('option', { value: c.address }, `${c.name} (${c.address.slice(0, 12)}…)`));
+  }
+  return sel;
+}
+
+function makeQrBox(address) {
+  const box = h('div', { className: 'qr-box' });
+  if (state.qrForAddress === address && state.qrSvgText) {
+    const doc = new DOMParser().parseFromString(state.qrSvgText, 'image/svg+xml');
+    if (doc.documentElement?.tagName.toLowerCase() === 'svg') {
+      box.append(doc.documentElement);
+    }
+  } else {
+    QRCode.toString(address, { type: 'svg', margin: 1, width: 148, color: { dark: '#0f1626', light: '#fffdf8' } })
+      .then(svg => {
+        state.qrForAddress = address;
+        state.qrSvgText = svg;
+        render();
+      })
+      .catch(() => {});
+    box.append(h('span', { className: 'muted' }, 'Generating QR…'));
+  }
+  box.append(h('span', { className: 'mono', style: 'color:#0f1626;font-size:10px;' }, `${address.slice(0, 16)}…${address.slice(-8)}`));
+  return box;
+}
+
+function renderContactsCard(toInput) {
+  const nameInput = h('input', { placeholder: 'Contact label (e.g. Library Treasury)' });
+  const addrInput = h('input', { className: 'ltr', placeholder: 'निल१...' });
+  const card = h('div', { className: 'card' },
+    h('strong', {}, `Address Book (${state.contacts.length})`),
+    h('div', { className: 'row' }, nameInput, addrInput),
+    h('button', {
+      className: 'btn btn-sec btn-sm',
+      onClick: async () => {
+        const name = nameInput.value.trim();
+        const address = addrInput.value.trim();
+        if (!name || name.length > 48) return setNotice('err', 'Enter a short contact name (1-48 chars).');
+        if (!ACCOUNT_RE.test(address)) return setNotice('err', 'Contact address must be a valid निल१... account.');
+        const next = [
+          ...state.contacts.filter(c => c.address !== address),
+          { name, address },
+        ];
+        state.contacts = next;
+        await store.localSet({ contacts: next });
+        setNotice('ok', `Saved contact "${name}".`);
+      },
+    }, 'Save Contact')
+  );
+  if (state.contacts.length) {
+    const list = h('div', { className: 'list' });
+    for (const c of state.contacts) {
+      list.append(h('div', { className: 'item' },
+        h('div', { className: 'row', style: 'justify-content:space-between;' },
+          h('strong', {}, c.name),
+          h('div', { className: 'row', style: 'flex:0;gap:4px;' },
+            h('button', {
+              className: 'btn btn-sec btn-sm',
+              onClick: () => { toInput.value = c.address; setNotice('ok', `Selected ${c.name}`); },
+            }, 'Use'),
+            h('button', {
+              className: 'btn btn-sec btn-sm',
+              onClick: async () => {
+                state.contacts = state.contacts.filter(x => x.address !== c.address);
+                await store.localSet({ contacts: state.contacts });
+                render();
+              },
+            }, '×')
+          )
+        ),
+        h('div', { className: 'muted mono' }, c.address)
+      ));
+    }
+    card.append(list);
+  }
+  return card;
+}
+
 function renderWalletTab() {
   const bal = formatNila(state.account?.balance || '0');
   const toInput = h('input', { className: 'ltr', placeholder: 'निल१...' });
   const amtInput = h('input', { className: 'ltr', placeholder: '10.5' });
+  const notifDefault = typeof Notification !== 'undefined' && Notification.permission === 'default';
 
-  return [
-    h('div', { className: 'card' },
-      h('div', { className: 'balance-val' }, `${bal} NILA`),
-      h('div', {
-        className: 'addr-box',
-        title: 'Click to copy address',
-        onClick: async () => {
-          await navigator.clipboard.writeText(state.wallet.address);
-          setNotice('ok', 'Copied निल१ address to clipboard.');
-        },
-      }, state.wallet.address),
-      h('div', { className: 'row muted', style: 'justify-content:space-between;' },
-        h('span', {}, `Nonce: ${state.account?.nonce ?? '0'}`),
-        h('span', {}, `Height: #${Number(state.nodeStatus?.height || 0).toLocaleString('en-US')}`)
-      ),
-      h('div', { className: 'row' },
-        h('button', {
-          className: 'btn btn-sec btn-sm',
-          onClick: async () => { state.busy = true; render(); await refreshChain(); state.busy = false; render(); },
-        }, 'Refresh'),
-        h('button', {
-          className: 'btn btn-sec btn-sm',
-          onClick: () => downloadJson(`dhana-${state.wallet.address.slice(4, 12)}.key.json`, state.keystore),
-        }, 'Backup key.json')
-      )
+  const balCard = h('div', { className: 'card' },
+    h('div', { className: 'balance-val' }, `${bal} NILA`),
+    h('div', {
+      className: 'addr-box',
+      title: 'Click to copy address',
+      onClick: async () => {
+        await navigator.clipboard.writeText(state.wallet.address);
+        setNotice('ok', 'Copied निल१ address to clipboard.');
+      },
+    }, state.wallet.address),
+    h('div', { className: 'row muted', style: 'justify-content:space-between;' },
+      h('span', {}, `Nonce: ${state.account?.nonce ?? '0'}`),
+      h('span', {}, `Height: #${Number(state.nodeStatus?.height || 0).toLocaleString('en-US')}`)
     ),
-    h('div', { className: 'card' },
-      h('strong', {}, 'Send NILA (Hybrid Post-Quantum Signature)'),
-      h('label', {}, 'Recipient Address (निल१...)', toInput),
-      h('label', {}, 'Amount (NILA)', amtInput),
+    state.showQr && makeQrBox(state.wallet.address),
+    h('div', { className: 'row', style: 'flex-wrap:wrap;' },
       h('button', {
-        className: 'btn',
-        disabled: state.busy ? 'true' : null,
+        className: 'btn btn-sec btn-sm',
+        onClick: async () => { state.busy = true; render(); await refreshChain(); state.busy = false; render(); },
+      }, 'Refresh'),
+      h('button', {
+        className: 'btn btn-sec btn-sm',
+        onClick: () => { state.showQr = !state.showQr; render(); },
+      }, state.showQr ? 'Hide QR' : 'QR Code'),
+      h('button', {
+        className: 'btn btn-sec btn-sm',
+        onClick: () => { state.showContacts = !state.showContacts; render(); },
+      }, state.showContacts ? 'Hide Contacts' : `Contacts (${state.contacts.length})`),
+      h('button', {
+        className: 'btn btn-sec btn-sm',
+        onClick: () => downloadJson(`dhana-${state.wallet.address.slice(4, 12)}.key.json`, state.keystore),
+      }, 'Backup'),
+      notifDefault && h('button', {
+        className: 'btn btn-sec btn-sm',
         onClick: async () => {
-          const to = toInput.value.trim();
-          if (!ACCOUNT_RE.test(to)) return setNotice('err', 'Recipient must start with निल१ followed by 64 hex characters.');
-          let wei;
-          try {
-            wei = parseNilaToWei(amtInput.value);
-            if (BigInt(wei) <= 0n) throw new Error();
-          } catch {
-            return setNotice('err', 'Enter a valid amount greater than 0.');
-          }
-          state.busy = true; render();
-          try {
-            const receipt = await broadcastOperation({ kind: 'send', to, amount: wei });
-            setNotice('ok', `Sent and finalized at block #${receipt.height}!`);
-          } catch (e) {
-            setNotice('err', e.message);
-          } finally { state.busy = false; render(); }
+          const res = await Notification.requestPermission().catch(() => 'denied');
+          setNotice(res === 'granted' ? 'ok' : 'err', res === 'granted' ? 'Incoming NILA/NFT alerts enabled!' : 'Browser notifications blocked.');
         },
-      }, state.busy ? 'Signing & Broadcasting…' : 'Send NILA')
-    ),
-  ];
+      }, 'Alerts')
+    )
+  );
+
+  const sendCard = h('div', { className: 'card' },
+    h('strong', {}, 'Send NILA (Hybrid Post-Quantum Signature)'),
+    makeContactPicker(toInput),
+    h('label', {}, 'Recipient Address (निल१...)', toInput),
+    h('label', {}, 'Amount (NILA)', amtInput),
+    h('button', {
+      className: 'btn',
+      disabled: state.busy ? 'true' : null,
+      onClick: async () => {
+        const to = toInput.value.trim();
+        if (!ACCOUNT_RE.test(to)) return setNotice('err', 'Recipient must start with निल१ followed by 64 hex characters.');
+        let wei;
+        try {
+          wei = parseNilaToWei(amtInput.value);
+          if (BigInt(wei) <= 0n) throw new Error();
+        } catch {
+          return setNotice('err', 'Enter a valid amount greater than 0.');
+        }
+        state.busy = true; render();
+        try {
+          const receipt = await broadcastOperation({ kind: 'send', to, amount: wei });
+          setNotice('ok', `Sent and finalized at block #${receipt.height}!`);
+        } catch (e) {
+          setNotice('err', e.message);
+        } finally { state.busy = false; render(); }
+      },
+    }, state.busy ? 'Signing & Broadcasting…' : 'Send NILA')
+  );
+
+  const cards = [balCard];
+  if (state.showContacts) cards.push(renderContactsCard(toInput));
+  cards.push(sendCard);
+  return cards;
 }
 
 function renderNftsTab() {
@@ -409,6 +565,7 @@ function renderNftsTab() {
     const item = h('div', { className: 'item' },
       h('div', { className: 'mono' }, `NFT #${tokenId.slice(0, 18)}…`),
       h('div', { className: 'muted mono' }, `Record: ${nft.recordId.slice(0, 18)}…`),
+      makeContactPicker(toInput),
       h('div', { className: 'row' },
         toInput,
         h('button', {
@@ -768,3 +925,6 @@ function render() {
 }
 
 loadStorage().then(render);
+setInterval(() => {
+  if (state.wallet && !state.busy) void refreshChain({ poll: true });
+}, 10_000);

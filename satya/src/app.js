@@ -553,12 +553,12 @@ async function showDhanaWalletPage() {
     (() => {
       const wrap = document.createElement('div');
       wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;margin:10px 0;';
-      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.0.6)');
-      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.0.6';
+      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.0.7)');
+      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.0.7';
       aChrome.download = 'dhana-wallet-extension.zip';
       aChrome.className = 'btn';
-      const aFf = el('a', 'Download Firefox Add-on (.zip v1.0.6)');
-      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.0.6';
+      const aFf = el('a', 'Download Firefox Add-on (.zip v1.0.7)');
+      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.0.7';
       aFf.download = 'dhana-wallet-firefox.zip';
       aFf.className = 'btn';
       const aPriv = link('Privacy Policy', '/wallet/privacy');
@@ -613,47 +613,256 @@ async function showDhanaPrivacyPage() {
   section.append(box);
 }
 
+function formatMantraNila(weiStr) {
+  if (!weiStr) return '—';
+  const [whole, dec = ''] = formatEther(BigInt(weiStr)).split('.');
+  const trim = dec.slice(0, 6).replace(/0+$/, '');
+  return `${whole}${trim ? '.' + trim : ''} NILA`;
+}
+
 async function showMantraRegistry() {
-  page('Satya on Mantra (Post-Quantum Mainnet)', 'Verified heritage records, native NFTs, Proof of Ṛta state, and full scripture editions stored directly inside KasturiChain Mantra.');
-  const section = content();
+  page('Satya on Mantra (Post-Quantum Mainnet)', 'Live block & transaction explorer, Proof of Ṛta public mining hub, and full scripture editions stored inside KasturiChain Mantra v3.');
   const api = '/mantra-api/v1';
   const read = async path => {
     const response = await fetch(api + path, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
-    if (!response.ok) throw new Error('Mantra node is unavailable.');
-    return response.json();
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
   };
-  try {
-    const [status, catalog, rtaData, nftData, pendingData] = await Promise.all([
+
+  const summarySec = content();
+  const explorerSec = content('Mantra v3 Live Explorer');
+  const recentTxSec = content('Recent Transactions');
+  const recentBlkSec = content('Recent Blocks');
+  const mineSec = content('Proof of Ṛta · Public Mining Kit');
+  const recordsSec = content('Satya Heritage Records & On-Chain Editions');
+
+  const searchForm = el('form', null, 'lookup');
+  const qInput = field(searchForm, 'Search निल१… address, 64-hex Tx ID, or block height', 'q', 'text', true);
+  qInput.placeholder = 'निल१... or 64-hex Tx ID or block height';
+  button(searchForm, 'Lookup');
+  const resultBox = el('div');
+  explorerSec.append(searchForm, resultBox);
+
+  const mkLink = (label, qVal) => {
+    const a = el('a', label);
+    a.href = `/mantra?q=${encodeURIComponent(qVal)}`;
+    a.title = String(qVal);
+    a.addEventListener('click', ev => {
+      ev.preventDefault();
+      qInput.value = String(qVal);
+      history.replaceState(null, '', `/mantra?q=${encodeURIComponent(qVal)}`);
+      runLookup(String(qVal));
+    });
+    return a;
+  };
+
+  const renderTxTable = (target, entries) => {
+    target.replaceChildren();
+    if (!entries.length) {
+      notice(target, 'No indexed transactions match yet.');
+      return;
+    }
+    const wrap = el('div', null, 'table-scroll');
+    const tbl = el('table', null, 'data-grid');
+    tbl.innerHTML = '<thead><tr><th>Block</th><th>Kind</th><th>Sender</th><th>To / Detail</th><th>Amount</th><th>Status</th><th>Tx ID</th></tr></thead>';
+    const tb = el('tbody');
+    for (const tx of entries) {
+      const tr = el('tr');
+      const blkTd = el('td');
+      blkTd.append(mkLink(`#${number(tx.height)}`, tx.height));
+      const kindTd = el('td');
+      kindTd.append(el('span', tx.kind, 'badge'));
+      const fromTd = el('td');
+      fromTd.append(mkLink(compact(tx.sender), tx.sender));
+      const toTd = el('td');
+      if (tx.to) toTd.append(mkLink(compact(tx.to), tx.to));
+      else if (tx.legacyAddress) toTd.textContent = `Claim ${tx.legacyAddress.slice(0, 10)}…`;
+      else if (tx.editionId) toTd.textContent = `Edition ${tx.editionId.slice(0, 10)}…`;
+      else if (tx.tokenId) toTd.textContent = `NFT #${tx.tokenId.slice(0, 10)}…`;
+      else toTd.textContent = '—';
+      const amtTd = el('td', tx.amount ? formatMantraNila(tx.amount) : (tx.nfts ? `${tx.nfts} NFT(s)` : '—'));
+      const okTd = el('td', tx.ok ? 'Finalized' : (tx.code || 'Rejected'));
+      const idTd = el('td');
+      idTd.append(mkLink(tx.id.slice(0, 14) + '…', tx.id));
+      tr.append(blkTd, kindTd, fromTd, toTd, amtTd, okTd, idTd);
+      tb.append(tr);
+    }
+    tbl.append(tb);
+    wrap.append(tbl);
+    target.append(wrap);
+  };
+
+  let allNfts = [];
+  let rtaState = null;
+
+  async function runLookup(rawQuery) {
+    const q = (rawQuery || '').trim();
+    resultBox.replaceChildren();
+    if (!q) return;
+    resultBox.append(el('p', 'Searching Mantra v3 state…', 'notice'));
+    try {
+      resultBox.replaceChildren();
+      if (/^निल१[0-9a-f]{64}$/.test(q)) {
+        const [acc, hist] = await Promise.all([
+          read(`/account?address=${encodeURIComponent(q)}`),
+          read(`/history?address=${encodeURIComponent(q)}&limit=50`).catch(() => ({ entries: [] })),
+        ]);
+        const ownedNfts = allNfts.filter(([, n]) => n.owner === q);
+        const bondInfo = (rtaState?.miners || []).find(([addr]) => addr === q)?.[1];
+        resultBox.append(el('h3', 'Account Overview'));
+        details(resultBox, [
+          ['Address', q],
+          ['Liquid Balance', formatMantraNila(acc.balance || '0')],
+          ['Nonce', String(acc.nonce ?? '0')],
+          ['Proof of Ṛta Bond', bondInfo ? `${formatMantraNila(bondInfo.bond)}${bondInfo.frozen ? ' (Frozen)' : ' (Active)'}` : 'None'],
+          ['Owned Satya NFTs', String(ownedNfts.length)],
+        ]);
+        const txWrap = el('div');
+        renderTxTable(txWrap, hist.entries || []);
+        resultBox.append(el('h3', `Address Transactions (${(hist.entries || []).length})`), txWrap);
+      } else if (/^(0|[1-9][0-9]{0,14})$/.test(q)) {
+        const data = await read(`/block?height=${encodeURIComponent(q)}`);
+        const b = data.block;
+        resultBox.append(el('h3', `Block #${number(b.height)}`));
+        details(resultBox, [
+          ['Height', `#${number(b.height)}`],
+          ['Block Hash', b.hash],
+          ['Parent Hash', b.parent],
+          ['State Root', b.root],
+          ['Receipt Root', b.receiptRoot],
+          ['Transaction Root', b.transactionRoot],
+          ['Transactions', String(b.txCount)],
+        ]);
+        const txWrap = el('div');
+        renderTxTable(txWrap, data.transactions || []);
+        resultBox.append(txWrap);
+      } else if (/^(0x)?[0-9a-fA-F]{64}$/.test(q)) {
+        const cleanId = q.toLowerCase().replace(/^0x/, '');
+        const data = await read(`/tx?id=${cleanId}`);
+        const tx = data.transaction;
+        const rec = data.receipt;
+        resultBox.append(el('h3', 'Transaction Details'));
+        const rows = [
+          ['Tx ID', cleanId],
+          ['Status', rec?.status || (tx?.ok ? 'finalized' : 'unknown')],
+        ];
+        if (rec?.height || tx?.height) rows.push(['Block Height', mkLink(`#${number(rec?.height || tx.height)}`, rec?.height || tx.height)]);
+        if (tx?.kind) rows.push(['Operation', tx.kind]);
+        if (tx?.sender) rows.push(['Sender', mkLink(tx.sender, tx.sender)]);
+        if (tx?.to) rows.push(['Recipient', mkLink(tx.to, tx.to)]);
+        if (tx?.amount) rows.push(['Amount', formatMantraNila(tx.amount)]);
+        if (tx?.legacyAddress) rows.push(['Legacy 0x Source', tx.legacyAddress]);
+        if (tx?.editionId) rows.push(['Edition ID', tx.editionId]);
+        if (tx?.tokenId) rows.push(['Satya NFT ID', tx.tokenId]);
+        if (rec?.code) rows.push(['Receipt Code', rec.code]);
+        details(resultBox, rows);
+      } else {
+        notice(resultBox, 'Enter a valid निल१... address, a 64-hex Transaction ID, or a numeric block height.', true);
+      }
+    } catch (err) {
+      resultBox.replaceChildren();
+      notice(resultBox, `Lookup failed: ${err.message}`, true);
+    }
+  }
+
+  searchForm.addEventListener('submit', ev => {
+    ev.preventDefault();
+    const val = qInput.value.trim();
+    if (!val) return;
+    history.replaceState(null, '', `/mantra?q=${encodeURIComponent(val)}`);
+    runLookup(val);
+  });
+
+  async function refreshDashboard() {
+    const [status, catalog, rtaData, nftData, pendingData, peersData, recTxs, recBlks] = await Promise.all([
       read('/status'),
       read('/satya/records'),
       read('/rta').catch(() => ({ rta: null })),
       read('/nfts').catch(() => ({ nfts: [] })),
       read('/legacy-pending').catch(() => ({ legacyPending: null })),
+      read('/peers').catch(() => null),
+      read('/history/recent?limit=15').catch(() => ({ entries: [] })),
+      read('/blocks/recent?limit=12').catch(() => ({ blocks: [] })),
     ]);
     if (status.name !== 'Mantra' || !['2', '3'].includes(status.version) || !Array.isArray(catalog.records)) {
       throw new Error('The Mantra node has not activated the Satya v2/v3 registry.');
     }
+    allNfts = Array.isArray(nftData?.nfts) ? nftData.nfts : [];
+    rtaState = rtaData?.rta || null;
+
+    summarySec.replaceChildren();
     const metaRows = [
       ['Protocol', `Mantra v${status.version} (${status.mode}, ${status.threshold}/4 BFT · Ed25519 + ML-DSA-65)`],
-      ['Native block', number(status.height)],
+      ['Native block', mkLink(`#${number(status.height)}`, status.height)],
       ['Network ID', status.network],
       ['State root', status.root],
     ];
-    if (rtaData?.rta) {
-      metaRows.push(['Proof of Ṛta epochs', `${rtaData.rta.successfulEpochs} completed · next window #${rtaData.rta.anchor.epoch}`]);
+    if (peersData) {
+      metaRows.push(['Validator broadcast', `${peersData.validatorPeers} peers (${peersData.broadcastMode}) · Index ${peersData.persistentHistory ? 'SQLite WAL' : 'memory'} @ #${number(peersData.syncedHeight)}`]);
     }
-    if (Array.isArray(nftData?.nfts)) {
-      metaRows.push(['Native Satya NFTs', String(nftData.nfts.length)]);
+    if (rtaState) {
+      metaRows.push(['Proof of Ṛta epochs', `${rtaState.successfulEpochs} completed · next window #${rtaState.anchor.epoch} · mined paid: ${formatMantraNila(rtaState.minedPaid)}`]);
     }
+    metaRows.push(['Native Satya NFTs', String(allNfts.length)]);
     if (pendingData?.legacyPending) {
       metaRows.push(['Legacy claim cutoff', `Block ${number(pendingData.legacyPending.claimCutoffHeight)} (${pendingData.legacyPending.entries.length} pending)`]);
     }
-    details(section, metaRows);
+    details(summarySec, metaRows);
+    const refreshBtn = el('button', 'Refresh Live Explorer', 'secondary');
+    refreshBtn.type = 'button';
+    refreshBtn.addEventListener('click', () => { refreshDashboard().catch(() => {}); });
+    const pubLink = link('Publish Scripture Edition (/publish)', '/publish');
+    const walLink = link('Open Dhana Wallet (/wallet)', '/wallet');
+    summarySec.append(el('div', null, 'link-row'));
+    summarySec.lastChild.append(refreshBtn, pubLink, walLink);
+
+    const txHolder = el('div');
+    renderTxTable(txHolder, recTxs.entries || []);
+    recentTxSec.replaceChildren(el('h2', 'Recent Transactions'), txHolder);
+
+    recentBlkSec.replaceChildren(el('h2', 'Recent Blocks'));
+    const blks = recBlks.blocks || [];
+    if (!blks.length) {
+      notice(recentBlkSec, 'No recent blocks indexed yet.');
+    } else {
+      const bWrap = el('div', null, 'table-scroll');
+      const bTbl = el('table', null, 'data-grid');
+      bTbl.innerHTML = '<thead><tr><th>Height</th><th>Tx Count</th><th>Block Hash</th><th>State Root</th></tr></thead>';
+      const bTb = el('tbody');
+      for (const b of blks) {
+        const tr = el('tr');
+        const hTd = el('td');
+        hTd.append(mkLink(`#${number(b.height)}`, b.height));
+        tr.append(hTd, el('td', String(b.txCount)), el('td', b.hash.slice(0, 22) + '…'), el('td', b.root.slice(0, 22) + '…'));
+        bTb.append(tr);
+      }
+      bTbl.append(bTb);
+      bWrap.append(bTbl);
+      recentBlkSec.append(bWrap);
+    }
+
+    mineSec.replaceChildren(
+      el('h2', 'Proof of Ṛta · Public Mining Kit'),
+      el('p', 'Anyone holding at least 100 NILA PoR bond can solve Akshara 4-chunk Merkle & PoW windows and earn native NILA rewards via multi-peer validator broadcast.')
+    );
+    details(mineSec, [
+      ['RPC / Broadcast Endpoint', 'https://satya.yugala.org/mantra-api (multi-peer BFT fanout)'],
+      ['Required Bond', rtaState ? formatMantraNila(rtaState.bondWei) : '100 NILA'],
+      ['Akshara Corpus (247 KB)', link('Download akshara-corpus.zip', '/downloads/akshara-corpus.zip?v=1.0.0')],
+      ['Miner Source Code', link('GitHub: mantra-v3/panini/rta-miner.cjs', 'https://github.com/yugalasarkar/-kasturisundari-blockchain-/tree/main/mantra-v3')],
+      ['CLI Run Command', 'node panini/rta-miner.cjs --node https://satya.yugala.org/mantra-api --key ./key.json --passphrase-file ./key.pass --corpus ./corpus --auto-bond'],
+    ]);
+
+    recordsSec.replaceChildren(
+      el('h2', 'Satya Heritage Records & On-Chain Editions'),
+      el('p', 'Unlike legacy EVM calldata blobs, Mantra v3 natively chunks UTF-8 scriptures (up to 7 KiB/chunk, 128 MiB max) into consensus state under an incremental binary Merkle accumulator (textRoot) verifiable and downloadable byte-for-byte directly from any Mantra node.')
+    );
     const records = el('ol', null, 'heritage-list');
     for (const record of catalog.records) {
       const item = el('li', null, 'heritage-item');
       const info = el('div');
-      info.append(el('h2', record.title));
+      info.append(el('h3', record.title));
       if (/^[0-9a-f]{64}$/.test(record.nativeEditionId ?? '')) {
         info.append(link('Download complete UTF-8 text from Mantra', api + '/editions/' + record.nativeEditionId + '/text'));
       }
@@ -665,9 +874,18 @@ async function showMantraRegistry() {
       item.append(info);
       records.append(item);
     }
-    section.append(records);
+    recordsSec.append(records);
+  }
+
+  try {
+    await refreshDashboard();
+    const initialQ = new URLSearchParams(location.search).get('q');
+    if (initialQ) {
+      qInput.value = initialQ;
+      await runLookup(initialQ);
+    }
   } catch (error) {
-    notice(section, error.message, true);
+    notice(summarySec, error.message, true);
   }
 }
 

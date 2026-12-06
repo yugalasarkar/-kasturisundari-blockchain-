@@ -100,7 +100,28 @@ async function runCycle(nodeUrls, agent, wallet, disk, state) {
   if (!rta) return;
 
   const myBond = (rta.miners || []).find(([addr]) => addr === wallet.address)?.[1];
-  if (!myBond || myBond.frozen || BigInt(myBond.bond) < BigInt(rta.bondWei)) return;
+  if (myBond?.frozen) {
+    console.warn(`[rta-miner] Bond frozen for ${wallet.address}`);
+    return;
+  }
+  if (!myBond || BigInt(myBond.bond) < BigInt(rta.bondWei)) {
+    if (state.autoBond && !state.bondAttempted) {
+      state.bondAttempted = true;
+      const acc = await getJson(`${primary}/v1/account?address=${encodeURIComponent(wallet.address)}`, agent);
+      if (BigInt(acc.balance || 0) >= BigInt(rta.bondWei)) {
+        const rec = await broadcastOp(nodeUrls, agent, wallet, st.network, height, { kind: 'rta-bond' });
+        console.log(`[rta-miner] Posted 100 NILA PoR bond:`, JSON.stringify(rec));
+      } else {
+        console.warn(`[rta-miner] Balance too low to auto-bond 100 NILA for ${wallet.address}`);
+      }
+      return;
+    }
+    if (!state.warnedNoBond) {
+      state.warnedNoBond = true;
+      console.warn(`[rta-miner] ${wallet.address} needs an active 100 NILA Proof of Ṛta bond (use Dhana Wallet -> Ṛta tab or --auto-bond).`);
+    }
+    return;
+  }
 
   // 1. Claim rewards for any finalized past epoch we participated in
   for (const [epKey, ep] of rta.epochs || []) {
@@ -152,6 +173,7 @@ async function main() {
       'tls-key': { type: 'string' },
       'tls-ca': { type: 'string' },
       interval: { type: 'string', default: '300' },
+      'auto-bond': { type: 'boolean', default: false },
       once: { type: 'boolean', default: false },
     },
   });
@@ -171,7 +193,7 @@ async function main() {
   const wallet = loadWallet(values.key, passphrase(values['passphrase-file']));
   const disk = new CorpusDisk(values.corpus);
   const intervalMs = Math.max(200, Number(values.interval) || 300);
-  const state = { lastPolledHeight: null };
+  const state = { lastPolledHeight: null, autoBond: values['auto-bond'], bondAttempted: false, warnedNoBond: false };
 
   console.log(`[rta-miner] Started for ${wallet.address} on ${nodeUrls.join(', ')} (corpus ${disk.info.root})`);
   do {

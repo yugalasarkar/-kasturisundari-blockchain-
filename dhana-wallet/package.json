@@ -11,7 +11,8 @@
     "@noble/curves": "^2.0.1",
     "@noble/hashes": "^2.0.1",
     "@noble/post-quantum": "^0.7.1",
-    "ethers": "^6.16.0"
+    "ethers": "^6.16.0",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "vite": "^6.4.3"
