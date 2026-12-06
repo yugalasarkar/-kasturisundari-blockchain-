@@ -1,0 +1,19 @@
+services:
+  mantra-observer:
+    build:
+      context: ..
+      dockerfile: docker-observer/Dockerfile
+    container_name: mantra-independent-observer
+    restart: unless-stopped
+    environment:
+      MANTRA_PEER: "https://satya.yugala.org/mantra-api"
+      MANTRA_POLL_MS: "1500"
+    ports:
+      - "29055:29055"
+    volumes:
+      - mantra_bootstrap:/bootstrap
+      - mantra_data:/data
+
+volumes:
+  mantra_bootstrap:
+  mantra_data:

@@ -15,7 +15,7 @@ async function main() {
     journal: { type: 'string' }, policy: { type: 'string' }, database: { type: 'string' },
     key: { type: 'string' }, 'passphrase-file': { type: 'string' }, peer: { type: 'string' }, 'edition-seed': { type: 'string' },
     neighbor: { type: 'string', multiple: true, default: [] }, 'round-timeout': { type: 'string', default: '1500' },
-    'tls-cert': { type: 'string' }, 'tls-key': { type: 'string' }, 'tls-ca': { type: 'string' }, bind: { type: 'string' },
+    'tls-cert': { type: 'string' }, 'tls-key': { type: 'string' }, 'tls-ca': { type: 'string' }, bind: { type: 'string' }, 'listen-bind': { type: 'string' },
     period: { type: 'string', default: '4000' }, port: { type: 'string', default: '9041' },
     empty: { type: 'boolean', default: false },
   } });
@@ -37,7 +37,7 @@ async function main() {
     ...(value instanceof Error ? { code: value.code || value.name, message: value.message } : value) }));
   const node = await startNode({ database: values.database, journal: json(values.journal), policy: json(values.policy),
     operator: mode === 'produce' ? signer : null, validator: mode === 'validate' ? signer : null, peers: values.neighbor,
-    peer: values.peer, roundTimeout: Number(values['round-timeout']), editionSeed: values['edition-seed'], tls,
+    peer: values.peer, roundTimeout: Number(values['round-timeout']), editionSeed: values['edition-seed'], tls, listenBind: values['listen-bind'],
     port: Number(values.port), period: Number(values.period), empty: values.empty, report });
   report('listening', { url: node.url, role: mode });
   const stop = async () => {

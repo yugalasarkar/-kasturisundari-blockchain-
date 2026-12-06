@@ -39,12 +39,20 @@ function reply(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-function operatorPeer(value, secure) {
+function operatorPeer(value, secure, allowPublicObserver = false) {
   const url = new URL(value);
-  const reachable = secure ? url.protocol === 'https:' : url.protocol === 'http:' && LOCAL.has(url.hostname);
+  const pathOk = allowPublicObserver ? (!url.pathname.includes('..')) : url.pathname === '/';
+  const reachable = allowPublicObserver
+    ? (url.protocol === 'https:' || (url.protocol === 'http:' && LOCAL.has(url.hostname)))
+    : (secure ? url.protocol === 'https:' : url.protocol === 'http:' && LOCAL.has(url.hostname));
   requireRule(reachable && !url.username &&
-    !url.password && !url.search && !url.hash && url.pathname === '/', 'PEER_ENDPOINT');
+    !url.password && !url.search && !url.hash && pathOk, 'PEER_ENDPOINT');
+  if (!url.pathname.endsWith('/')) url.pathname += '/';
   return url;
+}
+
+function peerUrl(peer, route) {
+  return new URL(String(route).replace(/^\/+/, ''), peer);
 }
 
 function requestPeer(url, { agent, signal, body }) {
@@ -65,7 +73,7 @@ function requestPeer(url, { agent, signal, body }) {
 }
 
 async function getPeer(peer, route, signal, agent) {
-  const response = await requestPeer(new URL(route, peer), { agent, signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) });
+  const response = await requestPeer(peerUrl(peer, route), { agent, signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) });
   return JSON.parse((await boundedBody(response, MAX_FETCH, 'PEER_RESPONSE_SIZE')).toString('utf8'));
 }
 
@@ -74,25 +82,29 @@ async function follow(store, peer, signal, agent) {
   const remote = await getPeer(peer, '/v1/status', signal, agent);
   requireRule(remote.network === local.network && remote.mode === local.mode, 'PEER_NETWORK');
   const height = uint(remote.height, UINT64);
-  const current = BigInt(local.height);
+  let current = BigInt(local.height);
   requireRule(height >= current, 'PEER_LAG');
   if (height === current) {
     requireRule(remote.hash === local.hash && remote.root === local.root, 'PEER_DIVERGED');
     return;
   }
 
-  const batch = await getPeer(peer, '/v1/blocks?after=' + local.height + '&limit=' + MAX_SYNC_BLOCKS, signal, agent);
-  requireRule(Array.isArray(batch) && batch.length > 0 && batch.length <= MAX_SYNC_BLOCKS, 'PEER_BLOCKS');
-  requireRule(batch[0]?.block?.header?.height === String(current + 1n), 'PEER_BLOCKS');
-  const announced = batch.find(record => record?.block?.header?.height === remote.height);
-  if (announced) {
-    const { header } = announced.block;
-    requireRule('0x' + blockId(header) === remote.hash && header.root === remote.root, 'PEER_DIVERGED');
+  for (let page = 0; page < 32 && current < height && !signal.aborted; page++) {
+    const batch = await getPeer(peer, '/v1/blocks?after=' + current.toString() + '&limit=' + MAX_SYNC_BLOCKS, signal, agent);
+    requireRule(Array.isArray(batch) && batch.length > 0 && batch.length <= MAX_SYNC_BLOCKS, 'PEER_BLOCKS');
+    requireRule(batch[0]?.block?.header?.height === String(current + 1n), 'PEER_BLOCKS');
+    const announced = batch.find(record => record?.block?.header?.height === remote.height);
+    if (announced) {
+      const { header } = announced.block;
+      requireRule('0x' + blockId(header) === remote.hash && header.root === remote.root, 'PEER_DIVERGED');
+    }
+    store.ingest(batch);
+    current = BigInt(batch[batch.length - 1].block.header.height);
+    if (batch.length < MAX_SYNC_BLOCKS) break;
   }
-  store.ingest(batch);
 }
 
-async function startNode({ database, journal, policy, operator, peer, validator, peers = [], roundTimeout = 1500, editionSeed, tls, port = 0, period = 4000,
+async function startNode({ database, journal, policy, operator, peer, validator, peers = [], roundTimeout = 1500, editionSeed, tls, listenBind, port = 0, period = 4000,
   empty = false, report = () => {} }) {
   requireRule(Number.isSafeInteger(port) && port >= 0 && port <= 65535, 'PORT');
   requireRule(Number.isSafeInteger(period) && period >= 100 && period <= 60_000, 'PERIOD');
@@ -101,9 +113,10 @@ async function startNode({ database, journal, policy, operator, peer, validator,
     (validator ? peers.length === 3 && new Set(peers).size === 3 : peers.length === 0), 'NODE_MODE');
   requireRule(!tls || (tls.key && tls.cert && tls.ca && isIP(tls.bind || '127.0.0.1')), 'TLS_CONFIGURATION');
   const role = validator ? 'validator' : operator ? 'producer' : 'observer';
-  const upstream = peer ? operatorPeer(peer, !!tls) : null;
+  requireRule(!listenBind || (role === 'observer' && isIP(listenBind)), 'TLS_CONFIGURATION');
+  const upstream = peer ? operatorPeer(peer, !!tls, role === 'observer' && !tls) : null;
   const neighbors = peers.map(value => operatorPeer(value, !!tls));
-  const address = tls?.bind || '127.0.0.1';
+  const address = tls?.bind || listenBind || '127.0.0.1';
   const credentials = tls && { key: tls.key, cert: tls.cert, ca: tls.ca };
   const store = new NodeStore(database, journal, policy, editionSeed);
   if (operator && (store.chain.policy.mode !== 'single-operator' ||

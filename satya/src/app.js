@@ -631,10 +631,11 @@ async function showMantraRegistry() {
   };
 
   const summarySec = content();
-  const explorerSec = content('Mantra v3 Live Explorer');
+  const explorerSec = content('Mantra v4 Live Explorer');
   const recentTxSec = content('Recent Transactions');
   const recentBlkSec = content('Recent Blocks');
   const mineSec = content('Proof of Ṛta · Public Mining Kit');
+  const archNodeSec = content('Independent Verification Node & Research Docs');
   const recordsSec = content('Satya Heritage Records & On-Chain Editions');
 
   const searchForm = el('form', null, 'lookup');
@@ -852,6 +853,18 @@ async function showMantraRegistry() {
       ['Akshara Corpus (247 KB)', link('Download akshara-corpus.zip', '/downloads/akshara-corpus.zip?v=1.0.0')],
       ['Miner Source Code', link('GitHub: mantra-v3/panini/rta-miner.cjs', 'https://github.com/yugalasarkar/-kasturisundari-blockchain-/tree/main/mantra-v3')],
       ['CLI Run Command', 'node panini/rta-miner.cjs --node https://satya.yugala.org/mantra-api --key ./key.json --passphrase-file ./key.pass --corpus ./corpus --auto-bond'],
+    ]);
+
+    archNodeSec.replaceChildren(
+      el('h2', 'Independent Verification Node & Research Docs'),
+      el('p', 'Any university, library, or external institution can run an independent verifying Observer Node via Docker to check every Ed25519 + ML-DSA-65 quorum certificate and mirror all on-chain editions locally.')
+    );
+    details(archNodeSec, [
+      ['Docker Observer Kit', link('GitHub: mantra-v3/docker-observer', 'https://github.com/yugalasarkar/-kasturisundari-blockchain-/tree/main/mantra-v3/docker-observer')],
+      ['One-Command Launch', 'git clone https://github.com/yugalasarkar/-kasturisundari-blockchain-.git && cd -kasturisundari-blockchain-/mantra-v3/docker-observer && docker compose up -d'],
+      ['Verified Bootstrap Checksums', link('SHA256SUMS (journal, policy, edition-seed)', '/downloads/mantra-bootstrap/SHA256SUMS')],
+      ['Technical Whitepaper', link('WHITEPAPER.md (Mantra v4 + Kānhā Sitavani v1)', 'https://github.com/yugalasarkar/-kasturisundari-blockchain-/blob/main/mantra-v3/WHITEPAPER.md')],
+      ['Grant & Audit Roadmap', link('GRANTS_AND_BUDGET.md (12-Month Plan)', 'https://github.com/yugalasarkar/-kasturisundari-blockchain-/blob/main/mantra-v3/GRANTS_AND_BUDGET.md')],
     ]);
 
     recordsSec.replaceChildren(
