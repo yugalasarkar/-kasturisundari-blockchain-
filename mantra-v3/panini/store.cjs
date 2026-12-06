@@ -60,10 +60,20 @@ class NodeStore {
         CREATE TABLE IF NOT EXISTS validator_state (
           identity TEXT PRIMARY KEY,
           state TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS ledger_checkpoint (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          binding TEXT NOT NULL,
+          height TEXT NOT NULL,
+          parent TEXT NOT NULL,
+          root TEXT NOT NULL,
+          state TEXT NOT NULL
         ) STRICT;`);
       this.statements = {
         anchor: this.database.prepare("SELECT value FROM anchor WHERE key = 'chain'"),
         setAnchor: this.database.prepare("INSERT INTO anchor (key, value) VALUES ('chain', ?)"),
+        getCheckpoint: this.database.prepare('SELECT binding, height, parent, root, state FROM ledger_checkpoint WHERE id = 1'),
+        setCheckpoint: this.database.prepare('INSERT INTO ledger_checkpoint (id, binding, height, parent, root, state) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET binding = excluded.binding, height = excluded.height, parent = excluded.parent, root = excluded.root, state = excluded.state'),
         block: this.database.prepare('SELECT * FROM blocks WHERE height = ?'),
         after: this.database.prepare('SELECT * FROM blocks WHERE height > ? ORDER BY height LIMIT ?'),
         insert: this.database.prepare('INSERT INTO blocks VALUES (?, ?, ?)'),
@@ -85,7 +95,8 @@ class NodeStore {
         addValidatorState: this.database.prepare('INSERT INTO validator_state VALUES (?, ?) ON CONFLICT(identity) DO NOTHING'),
         saveValidatorState: this.database.prepare('UPDATE validator_state SET state = ? WHERE identity = ? AND state = ?'),
       };
-      const binding = canonical({ version: '1', plan: this.chain.plan });
+      this.binding = canonical({ version: '1', plan: this.chain.plan });
+      const binding = this.binding;
       this.atomic(() => {
         const previous = this.statements.anchor.get();
         if (previous) {
@@ -95,13 +106,26 @@ class NodeStore {
             const row = this.statements.block.get(numbered(committed.block.header.height));
             requireRule(row && row.hash === nativeId(committed.block), 'DB_BOOTSTRAP_MISMATCH');
           }
+          const cp = this.statements.getCheckpoint.get();
+          if (cp && cp.binding === binding && BigInt(cp.height) >= this.chain.height) {
+            this.chain.ledger = Ledger.restore(JSON.parse(cp.state), cp.root);
+            this.chain.ledger.network = this.chain.plan.network;
+            this.chain.height = BigInt(cp.height);
+            this.chain.parent = cp.parent;
+            this.chain.emptyRoot = cp.root;
+            this.chain.emptyVersion = this.chain.ledger.version;
+          }
           return;
         }
         this.loadEditionSeed(editionSeed);
         this.statements.setAnchor.run(binding);
         for (const committed of journal.blocks) this.commit(committed);
       });
+      const beforeRefresh = this.chain.height;
       this.refresh();
+      if (this.chain.height - beforeRefresh >= 250n) {
+        this.atomic(() => this.saveCheckpoint());
+      }
     } catch (error) {
       this.database.close();
       throw error;
@@ -151,9 +175,15 @@ class NodeStore {
       return result;
     } catch (error) {
       this.database.exec('ROLLBACK');
-      Object.assign(this.chain, { height, parent, ledger });
+      Object.assign(this.chain, { height, parent, ledger, emptyRoot: null, emptyVersion: null });
       throw error;
     }
+  }
+
+  saveCheckpoint() {
+    if (!this.binding) return;
+    const { state, root } = this.chain.ledger.commitment();
+    this.statements.setCheckpoint.run(this.binding, this.chain.height.toString(), this.chain.parent, root, canonical(state));
   }
 
   refresh() {
@@ -182,6 +212,7 @@ class NodeStore {
       this.statements.addReceipt.run(receipt.id, canonical({ height: result.height, block: result.hash, ...receipt }));
       this.statements.dequeue.run(receipt.id);
     }
+    if (BigInt(result.height) % 500n === 0n) this.saveCheckpoint();
     return result;
   }
 

@@ -39,9 +39,14 @@ function createWallet() {
   return { address: address(keys), keys, secret };
 }
 
+const PUBLIC_KEY_CACHE = new Map();
+
 function publicKeys(keys) {
   exactKeys(keys, TYPES);
-  return Object.fromEntries(TYPES.map(type => {
+  const cacheKey = `${keys.ed25519}\0${keys['ml-dsa-65']}`;
+  const cached = PUBLIC_KEY_CACHE.get(cacheKey);
+  if (cached) return cached;
+  const parsed = Object.fromEntries(TYPES.map(type => {
     try {
       const bytes = base64(keys[type], 2500);
       const key = createPublicKey({ key: bytes, format: 'der', type: 'spki' });
@@ -51,6 +56,8 @@ function publicKeys(keys) {
       throw new RuleError('PUBLIC_KEY');
     }
   }));
+  if (PUBLIC_KEY_CACHE.size < 4096) PUBLIC_KEY_CACHE.set(cacheKey, parsed);
+  return parsed;
 }
 
 function privateKeys(wallet) {

@@ -123,6 +123,8 @@ class NativeChain {
       this.seed = seed;
       this.height = uint(mainnetCutover.height, MAX_HEIGHT);
       this.parent = this.plan.parent;
+      this.emptyRoot = null;
+      this.emptyVersion = null;
       return;
     }
     this.plan = Object.freeze(activationPlan(checkpoint, this.policy, upgrades, consensus));
@@ -134,12 +136,37 @@ class NativeChain {
     this.ledger.network = this.plan.network;
     this.height = uint(checkpoint.height, MAX_HEIGHT);
     this.parent = this.plan.parent;
+    this.emptyRoot = null;
+    this.emptyVersion = null;
+  }
+
+  emptyStepMeta(height) {
+    const hasUpgrade = this.plan.upgrades?.some(item => item.height === height.toString()) ||
+      (this.ledger.version === '3' && this.plan.network === MAINNET_NETWORK && height === MAINNET_V4_HEIGHT);
+    if (hasUpgrade) return null;
+    if (this.emptyRoot === null || this.emptyVersion !== this.ledger.version) {
+      this.emptyRoot = this.ledger.commitment().root;
+      this.emptyVersion = this.ledger.version;
+    }
+    return {
+      header: {
+        version: this.emptyVersion, network: this.plan.network, height: height.toString(), parent: this.parent,
+        root: this.emptyRoot,
+        transactionRoot: digest('KasturiChain/सूत्र/transactions/v1', []),
+        receiptRoot: digest('KasturiChain/सूत्र/receipts/v1', []),
+      },
+      receipts: [],
+    };
   }
 
   preview(input) {
     const transactions = commands(input);
     requireRule(this.height < MAX_HEIGHT, 'BLOCK_HEIGHT');
     const height = this.height + 1n;
+    if (transactions.length === 0) {
+      const fast = this.emptyStepMeta(height);
+      if (fast) return { ...fast, candidate: this.ledger };
+    }
     const current = this.ledger.commitment();
     const candidate = Ledger.restore(current.state, current.root);
     const upgrade = this.plan.upgrades?.find(item => item.height === height.toString());
@@ -180,7 +207,11 @@ class NativeChain {
     requireRule(canonical(header) === canonical(block.header), 'BLOCK_DIVERGENCE');
     this.height = BigInt(header.height);
     this.parent = '0x' + id;
-    this.ledger = candidate;
+    if (candidate !== this.ledger) {
+      this.ledger = candidate;
+      this.emptyRoot = null;
+      this.emptyVersion = null;
+    }
     return { height: header.height, hash: this.parent, root: header.root, receipts };
   }
 }
