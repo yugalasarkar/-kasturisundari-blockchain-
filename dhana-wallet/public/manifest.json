@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Dhana Wallet · धना (KasturiChain)",
   "short_name": "Dhana Wallet",
-  "version": "1.0.7",
+  "version": "1.1.0",
   "homepage_url": "https://satya.yugala.org/wallet",
   "description": "Dhana (धना) — Post-quantum hybrid browser wallet (Ed25519 + ML-DSA-65) for KasturiChain Mantra v3: NILA, Satya NFTs & Legacy 0x Claim.",
   "icons": {

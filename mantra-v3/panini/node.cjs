@@ -139,6 +139,12 @@ async function startNode({ database, journal, policy, operator, peer, validator,
         if (path === '/v1/legacy-pending') {
           return reply(response, 200, { legacyPending: store.legacyPending() });
         }
+        if (path === '/v1/market') {
+          return reply(response, 200, store.satyaMarket());
+        }
+        if (path === '/v1/dex') {
+          return reply(response, 200, store.dexState());
+        }
         const edition = /^\/v1\/editions\/([a-f0-9]{64})(?:\/(text|chunks\/([0-9]{1,5})))?$/.exec(path);
         if (edition) {
           const [, id, resource, chunk] = edition;

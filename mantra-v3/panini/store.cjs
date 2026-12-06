@@ -235,6 +235,29 @@ class NodeStore {
     return serializeLegacyPending(this.chain.ledger.legacyPending);
   }
 
+  satyaMarket() {
+    this.refresh();
+    const { serializeNftListings } = require('./market-dex.cjs');
+    const { serializeSatyaNfts } = require('./legacy-cutover.cjs');
+    const ledger = this.chain.ledger;
+    return {
+      version: ledger.version,
+      listings: serializeNftListings(ledger.nftListings),
+      nfts: serializeSatyaNfts(ledger.satyaNfts),
+    };
+  }
+
+  dexState() {
+    this.refresh();
+    const { serializeDexTokens, serializeDexPools } = require('./market-dex.cjs');
+    const ledger = this.chain.ledger;
+    return {
+      version: ledger.version,
+      tokens: serializeDexTokens(ledger.dexTokens),
+      pools: serializeDexPools(ledger.dexPools),
+    };
+  }
+
   blockRange(after, limit = MAX_SYNC_BLOCKS) {
     requireRule(Number.isSafeInteger(limit) && limit > 0 && limit <= MAX_SYNC_BLOCKS, 'BLOCK_RANGE');
     return this.statements.after.all(numbered(after), limit).map(row => JSON.parse(row.record));

@@ -31,7 +31,7 @@
     isDhana: true,
     isMantra: true,
     name: 'Dhana Wallet',
-    version: '3',
+    version: '4',
     connect: () => call('connect'),
     getAccount: () => call('getAccount'),
     getStatus: () => call('getStatus'),

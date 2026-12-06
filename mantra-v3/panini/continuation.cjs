@@ -11,6 +11,8 @@ const { verifyRoundCommit } = require('./votes.cjs');
 const MAX_HEIGHT = (1n << 64n) - 1n;
 const MAX_COMMANDS = 16;
 const MAX_BYTES = 160_000;
+const MAINNET_NETWORK = '5267c175f6a2e73b6a0d4c8eb5e16e2d09e0d8831ba120ec7aa8a03c62f320b5';
+const MAINNET_V4_HEIGHT = 388840n;
 
 function makePolicy(publicKeyPairs) {
   requireRule(Array.isArray(publicKeyPairs) && [1, 4].includes(publicKeyPairs.length), 'QUORUM_POLICY');
@@ -148,6 +150,9 @@ class NativeChain {
         requireRule(progress, 'SATYA_EDITION_DATA_REQUIRED');
         candidate.editions.set(id, restoreEdition({ owner: upgrade.satyaPublisher, manifest, progress, sealed: true }));
       }
+    }
+    if (candidate.version === '3' && this.plan.network === MAINNET_NETWORK && height === MAINNET_V4_HEIGHT) {
+      candidate.upgradeToV4();
     }
     const receipts = transactions.map(transaction => candidate.submit(transaction, height, this.parent));
     const root = candidate.commitment().root;

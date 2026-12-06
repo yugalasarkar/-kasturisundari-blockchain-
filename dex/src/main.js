@@ -1,5 +1,8 @@
 import './style.css';
-import { Amm, assertNetwork, depositAmounts, displayAmount, formatUnits, getAddress, isAddress, less, localDeadline, native, prepare, readAmount, rpc, same, standardFeeBps } from './amm.js';
+import {
+  assetBalanceFor, displayAmount, findPool, isqrt, less, mantraGet,
+  minLiquidity, native, poolLpBalanceFor, quoteSwapOut, readAmount, same,
+} from './amm.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, content, className) => {
@@ -8,40 +11,46 @@ const el = (tag, content, className) => {
   if (className) node.className = className;
   return node;
 };
-const trimHash = value => value.slice(0, 7) + '…' + value.slice(-5);
-const paths = { swap: '/', liquidity: '/liquidity', wrap: '/wrap' };
+const trimAddr = v => (v ? `${v.slice(0, 10)}…${v.slice(-6)}` : '');
+const paths = { swap: '/', liquidity: '/liquidity', create: '/create' };
 const sections = {
-  swap: ['Swap on KasturiChain', 'Trade NILA and tokens directly from your wallet.', 'Swap tokens'],
-  liquidity: ['Manage liquidity', 'Deposit two assets into a trading pair or redeem your pool position.', 'Liquidity position'],
-  wrap: ['Wrap native NILA', 'Convert native NILA and WNILA at a one-to-one ratio.', 'Wrap or unwrap'],
+  swap: ['Swap on Mantra', 'Trade native NILA and Mantra v4 tokens using Ed25519 + ML-DSA-65 signatures.', 'Swap tokens'],
+  liquidity: ['Manage Liquidity', 'Add to an existing AMM pair, launch a new pool, or redeem LP shares.', 'Pool position'],
+  create: ['Create Native Token', 'Deploy a native Mantra v4 token directly into post-quantum consensus.', 'New Mantra Token'],
 };
-const modeFromPath = () => Object.keys(paths).find(mode => paths[mode] === location.pathname.replace(/\/$/, '') || paths[mode] === location.pathname) || 'swap';
-const readStore = (key, fallback) => {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
-};
-const writeStore = (key, value) => {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
-};
-const validSettings = ({ slippage, minutes }) => Number.isInteger(slippage) && slippage >= 1 && slippage <= 9999 && Number.isInteger(minutes) && minutes >= 1 && minutes <= 120;
-const state = {
-  mode: modeFromPath(), removing: false, unwrapping: false, first: native, second: null, ready: false,
-  settings: { slippage: 50, minutes: 10 }, account: null, assets: [], wallet: null,
-  networkOk: false, busy: false, action: null, model: null, generation: 0, timer: null, storageKey: null,
-};
-const savedSettings = readStore('yugala-dex-settings', {});
-if (validSettings(savedSettings)) state.settings = savedSettings;
-const wallets = new Map();
-window.addEventListener('eip6963:announceProvider', ({ detail }) => {
-  if (typeof detail?.provider?.request === 'function') wallets.set(detail.info.uuid, detail);
-});
-window.dispatchEvent(new Event('eip6963:requestProvider'));
 
-function textLink(text, path) {
-  const anchor = el('a', text);
-  anchor.href = state.amm.config.explorer + path;
-  anchor.target = '_blank';
-  anchor.rel = 'noopener';
-  return anchor;
+const modeFromPath = () => {
+  const p = location.pathname.replace(/\/$/, '') || '/';
+  if (p === '/liquidity') return 'liquidity';
+  if (p === '/create' || p === '/wrap') return 'create';
+  return 'swap';
+};
+
+const readStore = (k, fallback) => {
+  try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; }
+};
+const writeStore = (k, v) => {
+  try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
+};
+
+const state = {
+  mode: modeFromPath(),
+  removing: false,
+  first: native,
+  second: null,
+  settings: { slippage: 50 },
+  account: null,
+  status: null,
+  dex: { version: '3', tokens: [], pools: [] },
+  assets: [native],
+  activeDialogTarget: 'first',
+  action: null,
+  busy: false,
+};
+
+const savedSettings = readStore('yugala-dex-settings', {});
+if (Number.isInteger(savedSettings.slippage) && savedSettings.slippage >= 1 && savedSettings.slippage <= 9999) {
+  state.settings.slippage = savedSettings.slippage;
 }
 
 function details(node, entries) {
@@ -54,660 +63,599 @@ function details(node, entries) {
   }));
   node.hidden = !entries.length;
 }
+
 function showMessage(content, error = false) {
   $('form-message').textContent = content;
   $('form-message').hidden = !content;
   $('form-message').classList.toggle('error', error);
 }
-function activity(message, hash) {
+
+function activity(message, href = null, linkLabel = '') {
   $('transaction').replaceChildren(document.createTextNode(message));
-  if (hash) $('transaction').append(textLink(trimHash(hash) + ' ↗', '/tx/' + hash));
+  if (href) {
+    const a = el('a', linkLabel || 'Inspect ↗');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    $('transaction').append(' ', a);
+  }
   $('transaction').hidden = !message;
 }
+
 function tokenSymbol(token) {
-  const symbol = el('span', token.custom ? token.symbol[0] : undefined, 'token-symbol');
-  if (!token.custom) {
+  const sym = el('span', token.id !== 'NILA' ? token.symbol[0] : undefined, 'token-symbol');
+  if (token.id === 'NILA') {
     const img = el('img');
     Object.assign(img, { src: '/nila.jpeg', alt: '', width: 24, height: 24 });
-    symbol.append(img);
+    sym.append(img);
   }
-  return symbol;
+  return sym;
 }
-function tokenButton(which, token, locked) {
-  const node = $(which + '-token');
-  node.replaceChildren();
-  if (token) node.append(tokenSymbol(token));
-  node.append(el('strong', token?.symbol ?? 'Select token'));
-  if (!locked) node.append(el('span', '⌄', 'chevron'));
-  node.disabled = locked || !state.ready;
-  node.setAttribute('aria-label', (which === 'first' ? 'First token' : 'Second token') + ' · ' + (token?.symbol ?? 'select token'));
+
+function renderTokenButton(which, token) {
+  const btn = $(which + '-token');
+  btn.replaceChildren();
+  if (token) btn.append(tokenSymbol(token));
+  btn.append(el('strong', token?.symbol ?? 'Select asset'), el('span', '⌄', 'chevron'));
+  btn.disabled = false;
 }
-function resetAmounts() {
-  $('first-amount').value = '';
-  $('second-amount').value = '';
-  $('lp-amount').value = '';
+
+function assetById(id) {
+  return state.assets.find(a => a.id === id) || { id, symbol: id.slice(0, 6).toUpperCase(), name: id, decimals: 18 };
 }
+
 function renderMode() {
-  const wrap = state.mode === 'wrap';
-  const liquidity = state.mode === 'liquidity';
-  const removal = liquidity && state.removing;
-  const [title, description, formTitle] = sections[state.mode];
+  const isLiq = state.mode === 'liquidity';
+  const isCreate = state.mode === 'create';
+  const isRem = isLiq && state.removing;
+  const [title, desc, formTitle] = sections[state.mode];
   $('page-title').textContent = title;
-  $('page-description').textContent = description;
+  $('page-description').textContent = desc;
   $('form-title').textContent = formTitle;
-  for (const link of document.querySelectorAll('nav [data-mode]')) {
-    if (link.dataset.mode === state.mode) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
+
+  for (const navLink of document.querySelectorAll('nav [data-mode]')) {
+    if (navLink.dataset.mode === state.mode) navLink.setAttribute('aria-current', 'page');
+    else navLink.removeAttribute('aria-current');
   }
-  $('liquidity-tabs').hidden = !liquidity;
-  $('deposit-tab').setAttribute('aria-pressed', String(!removal));
-  $('remove-tab').setAttribute('aria-pressed', String(removal));
-  $('redemption').hidden = !removal;
-  $('flip').hidden = liquidity;
-  $('plus').hidden = !liquidity;
-  $('flip').setAttribute('aria-label', wrap ? 'Switch wrap direction' : 'Reverse tokens');
-  $('first-label').textContent = liquidity ? (removal ? 'First asset' : 'First asset to deposit') : wrap ? 'You convert' : 'You sell';
-  $('second-label').textContent = liquidity ? (removal ? 'Second asset' : 'Second asset to deposit') : 'You receive';
-  $('first-amount').readOnly = removal;
-  $('second-amount').readOnly = !liquidity || removal;
-  $('first-amount').hidden = $('second-amount').hidden = removal;
-  const [first, second] = currentAssets();
-  tokenButton('first', first, wrap);
-  tokenButton('second', second, wrap);
-}
-function currentAssets() {
-  if (state.mode !== 'wrap' || !state.amm) return [state.first, state.second];
-  return state.unwrapping ? [state.amm.wrapped, native] : [native, state.amm.wrapped];
-}
-function setMode(mode, navigate = true) {
-  if (mode !== state.mode) {
-    state.mode = mode;
-    if (navigate && location.pathname !== paths[mode]) history.pushState(null, '', paths[mode]);
-    resetAmounts();
-  }
-  renderMode();
-  schedule();
-}
-function setAction(label, handler) {
-  state.action = handler;
-  $('trade-button').textContent = label;
-  $('trade-button').disabled = !handler || state.busy;
-}
-function pairLabel(first, second) {
-  return first.symbol + ' / ' + second.symbol;
-}
-function modelDetails(model) {
-  const { first, second, pool, x, y, quote, output, minimum, isWrap, isSwap, removing, isDeposit } = model;
-  if (isWrap) return [['Conversion rate', '1 NILA = 1 WNILA']];
-  if (isSwap) {
-    if (!quote) return [];
-    return [
-      ['Minimum received', displayAmount(minimum, second) + ' ' + second.symbol],
-      ['Price impact incl. fees', (Number(quote.impactBps) / 100).toFixed(2) + '%'],
-      ['Pool fee per hop', (standardFeeBps / 100).toFixed(2) + '%'],
-      ['Route', quote.tokens.map(token => token.symbol).join(' → ')],
-      ['Quote block', textLink(Number(quote.block).toLocaleString(), '/block/' + Number(quote.block))],
-    ];
-  }
-  const entries = [];
-  if (pool) {
-    entries.push(['Pool', textLink(pairLabel(first, second) + ' ↗', '/address/' + pool.address)]);
-    entries.push(['Reserves', displayAmount(pool.reserveA, first) + ' ' + first.symbol + ' / ' + displayAmount(pool.reserveB, second) + ' ' + second.symbol]);
-  }
-  if (isDeposit && x && y) entries.push([pool?.totalSupply ? 'Estimated deposit' : 'Initial pool ratio', displayAmount(x, first) + ' ' + first.symbol + ' / ' + displayAmount(y, second) + ' ' + second.symbol]);
-  if (removing && output) entries.push(['Estimated withdrawal', displayAmount(output[0], first) + ' ' + first.symbol + ' / ' + displayAmount(output[1], second) + ' ' + second.symbol]);
-  return entries;
-}
-function renderBalances(model = {}) {
-  const { first, second, balances, pool, removing } = model;
-  for (const [i, which] of ['first', 'second'].entries()) {
-    const token = i ? second : first;
-    $(which + '-balance').textContent = token && balances?.[i] !== null && balances?.[i] !== undefined ? 'Balance ' + displayAmount(balances[i], token) + ' ' + token.symbol : '';
-  }
-  $('first-max').hidden = removing || !first || first.address === 'native' || !balances || balances[0] === null || balances[0] <= 0n;
-  $('lp-max').hidden = !pool?.lpBalance;
-  $('lp-balance').textContent = pool?.lpBalance === null || pool?.lpBalance === undefined ? '' : 'Balance ' + displayAmount(pool.lpBalance, native) + ' LP';
-}
-function tryAmount(input, token) {
-  try { return input ? readAmount(input, token) : null; } catch { return null; }
+
+  $('liquidity-tabs').hidden = !isLiq;
+  $('deposit-tab').setAttribute('aria-pressed', String(!state.removing));
+  $('remove-tab').setAttribute('aria-pressed', String(state.removing));
+  $('swap-liq-panel').hidden = isCreate;
+  $('create-panel').hidden = !isCreate;
+  $('first-box').hidden = isRem;
+  $('flip').hidden = isLiq || isCreate;
+  $('plus').hidden = !isLiq || isRem;
+  $('second-box').hidden = isRem;
+  $('redemption').hidden = !isRem;
+  $('second-amount').readOnly = state.mode === 'swap';
+
+  $('first-label').textContent = isLiq ? 'Asset A deposit' : 'You sell';
+  $('second-label').textContent = isLiq ? 'Asset B deposit' : 'You receive';
+
+  renderTokenButton('first', state.first);
+  renderTokenButton('second', state.second);
+  updateFormState();
 }
 
-async function evaluate() {
-  const [first, second] = currentAssets();
-  const { mode, account, removing, unwrapping, settings, amm } = state;
-  const isWrap = mode === 'wrap';
-  const isSwap = mode === 'swap';
-  const isDeposit = mode === 'liquidity' && !removing;
-  const poolNeeded = mode === 'liquidity' && first && second;
-  const firstInput = $('first-amount').value.trim();
-  const secondInput = $('second-amount').value.trim();
-  const lpInput = $('lp-amount').value.trim();
-  const amount = tryAmount(firstInput, first);
-  const desiredY = tryAmount(secondInput, second);
-  const shares = tryAmount(lpInput, native);
-  const balancesPromise = account ? Promise.all([first, second].map(token => token ? amm.balance(token, account) : null)) : null;
-  const isSame = first && second && same(amm.address(first), amm.address(second));
-  const [balances, pool, quote] = await Promise.all([
-    balancesPromise,
-    poolNeeded ? amm.pool(first, second, account) : null,
-    isSwap && first && second && amount && !isSame ? amm.quote(first, second, amount) : null,
-  ]);
-  const model = { first, second, isWrap, isSwap, isDeposit, removing: mode === 'liquidity' && removing, unwrapping, balances, pool, quote, account, amount, shares, settings };
-  if (!first || !second) return { ...model, label: 'Select tokens' };
-  if (isSame && !isWrap) return { ...model, label: 'Use Wrap NILA', message: 'Native NILA and WNILA are convertible one-to-one.', switchToWrap: true };
-  if (isSwap && amount && !quote) return { ...model, label: 'Insufficient liquidity', message: 'No funded route is available for this amount.' };
-  if (model.removing && !pool?.totalSupply) return { ...model, label: 'No liquidity to remove', message: 'This pair has no active liquidity.' };
-  if (model.removing && pool?.lpBalance === 0n) return { ...model, label: 'No LP position', message: 'This wallet has no liquidity in the selected pair.' };
-  const missingAmount = model.removing ? !shares : isDeposit ? !amount || !desiredY : !amount;
-  if (missingAmount) return { ...model, label: 'Enter an amount', message: (model.removing ? lpInput : firstInput || (isDeposit && secondInput)) ? 'Check your amount and the token’s decimal precision.' : '' };
-  if (isSwap) Object.assign(model, { output: quote.output, minimum: less(quote.output, settings.slippage) });
-  if (isWrap) model.output = amount;
-  if (isDeposit) {
-    const [x, y] = depositAmounts(pool, amount, desiredY);
-    Object.assign(model, { x, y, desiredY, minimum: [less(x, settings.slippage), less(y, settings.slippage)] });
-    if (!x || !y) return { ...model, label: 'Increase the deposit', message: 'The calculated deposit rounds down to zero.' };
+function renderSidebar() {
+  $('block-height').textContent = state.status ? '#' + BigInt(state.status.height).toLocaleString('en-US') : '—';
+  $('pair-count').textContent = String(state.dex.pools.length);
+
+  const poolsBox = $('pools');
+  if (!state.dex.pools.length) {
+    poolsBox.replaceChildren(el('p', state.dex.version === '4'
+      ? 'No liquidity pools yet. Switch to Liquidity → Add / Create Pool to launch the first pair!'
+      : `Mantra node v${state.dex.version} waiting for v4 activation.`));
+  } else {
+    poolsBox.replaceChildren(...state.dex.pools.map(([poolId, pool]) => {
+      const a = assetById(pool.assetA);
+      const b = assetById(pool.assetB);
+      const btn = el('button', undefined, 'pool-row');
+      btn.type = 'button';
+      btn.title = poolId;
+      btn.append(
+        el('strong', `${a.symbol} / ${b.symbol}`),
+        el('small', `${displayAmount(pool.reserveA, a, 3)} ${a.symbol} · ${displayAmount(pool.reserveB, b, 3)} ${b.symbol}`)
+      );
+      btn.addEventListener('click', () => {
+        state.first = a;
+        state.second = b;
+        state.mode = 'swap';
+        history.replaceState(null, '', '/');
+        renderMode();
+      });
+      return btn;
+    }));
   }
-  if (model.removing) {
-    if (shares > pool.totalSupply || (account && shares > pool.lpBalance)) return { ...model, label: 'Insufficient LP balance' };
-    const output = [shares * pool.reserveA / pool.totalSupply, shares * pool.reserveB / pool.totalSupply];
-    Object.assign(model, { output, minimum: output.map(value => less(value, settings.slippage)) });
-  }
-  if (!isWrap && (Array.isArray(model.minimum) ? model.minimum.some(value => !value) : !model.minimum)) {
-    return { ...model, label: 'Amount too small', message: 'This amount does not leave a positive minimum at the current tolerance.' };
-  }
-  if (!account) return { ...model, label: 'Connect wallet', connect: true };
-  if (!model.removing && (balances[0] < (isDeposit ? model.x : amount) || (isDeposit && balances[1] < model.y))) {
-    return { ...model, label: 'Insufficient balance' };
-  }
-  const approvals = [];
-  if (model.removing) approvals.push([{ address: pool.address, symbol: 'LP' }, shares]);
-  else if (!isWrap && first.address !== 'native') approvals.push([first, isDeposit ? amount : model.amount]);
-  if (isDeposit && second.address !== 'native') approvals.push([second, desiredY]);
-  if (isDeposit && (balances[0] < amount || balances[1] < desiredY)) {
-    return { ...model, label: 'Reduce deposit amounts', message: 'The specified maximum deposit exceeds your balance.' };
-  }
-  const allowances = await Promise.all(approvals.map(([token]) => amm.allowance(token.address, account)));
-  const missing = approvals.findIndex(([, value], i) => allowances[i] < value);
-  if (missing !== -1) {
-    const [token, value] = approvals[missing];
-    if (allowances[missing] !== 0n) {
-      return { ...model, label: 'Reset ' + token.symbol + ' approval', executable: true, approval: [token, 0n] };
-    }
-    return { ...model, label: 'Approve ' + token.symbol, executable: true, approval: [token, value] };
-  }
-  return { ...model, label: isWrap ? (unwrapping ? 'Review unwrap' : 'Review wrap') : isSwap ? 'Review swap' : model.removing ? 'Review withdrawal' : 'Review deposit', executable: true };
+
+  $('contract-list').replaceChildren(
+    el('li', `Protocol: Mantra v${state.status?.version || state.dex.version} (Ed25519 + ML-DSA-65)`),
+    el('li', 'RPC Bridge: https://satya.yugala.org/mantra-api'),
+    el('li', 'AMM Fee: 0.30% · Min Liquidity: 1000 wei'),
+    el('li', 'Signer: Dhana Wallet (window.dhana)')
+  );
 }
 
-async function refresh(generation) {
-  if (!state.ready || !state.networkOk) return;
-  try {
-    const model = await evaluate();
-    if (state.generation !== generation) return;
-    state.model = model;
-    renderBalances(model);
-    if (model.isSwap || model.isWrap) $('second-amount').value = model.output === undefined ? '' : displayAmount(model.output, model.second, 9);
-    details($('trade-details'), modelDetails(model));
-    showMessage(model.message ?? '');
-    if (model.switchToWrap) setAction(model.label, () => setMode('wrap'));
-    else if (model.executable) setAction(model.label, () => review(model));
-    else if (model.connect || (!state.account && !state.walletError)) setAction('Connect wallet', connect);
-    else if (state.walletError) setAction('Switch to KasturiChain', connect);
-    else setAction(model.label, null);
-  } catch (error) {
-    if (state.generation !== generation) return;
-    state.model = null;
-    showMessage(error.message || 'Could not read the selected assets.', true);
-    setAction('Try again', () => schedule());
+function renderAccount() {
+  const btn = $('wallet');
+  btn.textContent = state.account ? trimAddr(state.account.address) : 'Connect Dhana';
+  $('first-max').hidden = !state.account || !state.first;
+  if (state.account && state.first) {
+    const bal = assetBalanceFor(state.first, state.account, state.dex.tokens);
+    $('first-balance').textContent = `Balance: ${displayAmount(bal, state.first)} ${state.first.symbol}`;
+  } else {
+    $('first-balance').textContent = '';
   }
-}
-function schedule(reset = true) {
-  clearTimeout(state.timer);
-  if (!state.ready || !state.networkOk) return;
-  if (reset) {
-    state.model = null;
-    if (state.mode !== 'liquidity') $('second-amount').value = '';
-    renderBalances();
-    details($('trade-details'), []);
-    showMessage('');
-    setAction('Checking on-chain data…', null);
+  if (state.account && state.second) {
+    const bal = assetBalanceFor(state.second, state.account, state.dex.tokens);
+    $('second-balance').textContent = `Balance: ${displayAmount(bal, state.second)} ${state.second.symbol}`;
+  } else {
+    $('second-balance').textContent = '';
   }
-  const generation = ++state.generation;
-  state.timer = setTimeout(() => refresh(generation), reset ? 130 : 0);
+  const pool = findPool(state.dex.pools, state.first?.id, state.second?.id);
+  if (state.account && pool) {
+    const lp = poolLpBalanceFor(pool, state.account.address);
+    $('lp-balance').textContent = `Your LP shares: ${lp.toString()}`;
+    $('lp-max').hidden = lp === 0n;
+  } else {
+    $('lp-balance').textContent = pool ? `Pool total LP: ${pool.totalLp}` : '';
+    $('lp-max').hidden = true;
+  }
 }
 
-function findWallet() {
-  return state.wallet ?? wallets.values().next().value?.provider ?? window.ethereum?.providers?.[0] ?? window.ethereum;
-}
-function walletRequest(method, params = []) {
-  const provider = findWallet();
-  if (!provider) throw Error('Open Yugala Exchange in a wallet browser or install an Ethereum-compatible wallet extension.');
-  return provider.request({ method, params });
-}
-function renderWallet() {
-  $('wallet').textContent = state.account ? trimHash(state.account) : state.walletError ? 'Switch network' : 'Connect wallet';
-}
-async function selectChain() {
-  const config = state.amm.config;
-  const chainId = '0x' + config.chainId.toString(16);
-  try {
-    await walletRequest('wallet_switchEthereumChain', [{ chainId }]);
-  } catch (error) {
-    if (Number(error.code ?? error.data?.originalError?.code) !== 4902) throw error;
-    await walletRequest('wallet_addEthereumChain', [{
-      chainId, chainName: config.name, nativeCurrency: { name: config.symbol, symbol: config.symbol, decimals: 18 },
-      rpcUrls: [config.rpcUrl], blockExplorerUrls: [config.explorer],
-    }]);
-    await walletRequest('wallet_switchEthereumChain', [{ chainId }]);
-  }
-}
-async function verifyWallet(accounts) {
-  if (!accounts?.length || !state.amm) {
-    state.account = null;
-    state.walletError = false;
+function updateFormState() {
+  showMessage('');
+  state.action = null;
+  const submit = $('trade-button');
+  const detailsBox = $('trade-details');
+  detailsBox.hidden = true;
+
+  renderAccount();
+
+  if (state.dex.version !== '4') {
+    submit.disabled = true;
+    submit.textContent = `Waiting for Mantra v4 activation (now v${state.dex.version})`;
     return;
   }
-  state.account = null;
-  try {
-    await assertNetwork(state.amm.config, walletRequest);
-    state.account = getAddress(accounts[0]);
-    state.walletError = false;
-  } catch (error) {
-    state.walletError = true;
-    throw error;
-  }
-}
-function observeWallet(provider) {
-  provider.on?.('accountsChanged', accounts => {
-    verifyWallet(accounts).catch(() => {}).finally(() => { renderWallet(); schedule(); });
-  });
-  provider.on?.('chainChanged', () => {
-    walletRequest('eth_accounts').then(verifyWallet).catch(() => {}).finally(() => { renderWallet(); schedule(); });
-  });
-}
-async function connect() {
-  if (!state.ready || !state.networkOk || state.busy) return;
-  state.busy = true;
-  $('wallet').disabled = true;
-  try {
-    const provider = findWallet();
-    const accounts = await walletRequest('eth_requestAccounts');
-    if (!state.wallet) {
-      state.wallet = provider;
-      observeWallet(provider);
-    }
-    if (Number(await walletRequest('eth_chainId')) !== state.amm.config.chainId) await selectChain();
-    await verifyWallet(accounts);
-    writeStore(state.storageKey + '-connected', true);
-    schedule();
-  } catch (error) {
-    showMessage(explain(error), true);
-  } finally {
-    state.busy = false;
-    $('wallet').disabled = false;
-    renderWallet();
-    if (state.account) schedule(false);
-    else if (state.walletError) setAction('Switch to KasturiChain', connect);
-    else setAction('Connect wallet', connect);
-  }
-}
-function explain(error) {
-  if (Number(error.code) === 4001) return 'The request was cancelled in your wallet.';
-  return error.shortMessage || error.message || 'Try again after checking your wallet.';
-}
 
-function renderTokens() {
-  const query = $('token-filter').value.trim().toLowerCase();
-  const tokens = [native, state.amm.wrapped, ...state.assets].filter(token =>
-    [token.name, token.symbol, token.address].some(value => value.toLowerCase().includes(query)));
-  const nodes = tokens.map(token => {
-    const button = el('button', undefined, 'token-option');
-    button.type = 'button';
-    const label = el('span');
-    label.append(el('strong', token.symbol), el('small', token.custom ? token.name + ' · ' + trimHash(token.address) : token.name));
-    button.append(tokenSymbol(token), label);
-    if (token.custom) button.title = token.address;
-    button.addEventListener('click', () => selectToken(token));
-    return button;
-  });
-  $('token-list').replaceChildren(...(nodes.length ? nodes : [el('p', 'No matching tokens. Import a contract address on KasturiChain.', 'hint')]));
-  $('import-token').hidden = !isAddress(query) || tokens.some(token => same(token.address, query));
-}
-let selection;
-function openTokens(which) {
-  if (!state.ready) return;
-  selection = which;
-  $('token-filter').value = '';
-  $('import-status').hidden = true;
-  renderTokens();
-  $('token-dialog').showModal();
-}
-function selectToken(token) {
-  const other = selection === 'first' ? 'second' : 'first';
-  if (same(state[other]?.address, token.address)) state[other] = state[selection];
-  state[selection] = token;
-  if (state.mode !== 'liquidity') $('second-amount').value = '';
-  $('token-dialog').close();
-  renderMode();
-  schedule();
-}
-function persistAsset(token) {
-  if (!token.custom || state.assets.some(asset => same(asset.address, token.address))) return;
-  state.assets.push(token);
-  writeStore(state.storageKey + '-assets', state.assets.map(asset => asset.address));
-}
-async function importToken() {
-  $('import-token').disabled = true;
-  $('import-status').hidden = false;
-  $('import-status').textContent = 'Reading token metadata from KasturiChain…';
-  try {
-    const token = await state.amm.token($('token-filter').value.trim());
-    if (!$('token-dialog').open || !same(token.address, $('token-filter').value.trim())) return;
-    $('import-status').replaceChildren(document.createTextNode(token.name + ' (' + token.symbol + ') · Unreviewed token '), textLink(token.address, '/address/' + token.address));
-    const confirm = el('button', 'Use this token', 'secondary');
-    confirm.type = 'button';
-    confirm.addEventListener('click', () => { persistAsset(token); selectToken(token); });
-    $('import-status').append(document.createElement('br'), confirm);
-  } catch (error) {
-    $('import-status').textContent = explain(error);
-  } finally {
-    $('import-token').disabled = false;
-  }
-}
-
-function plan(model) {
-  const { approval, first, second, amount, quote, minimum, account, settings, x, y, desiredY, shares } = model;
-  const expiry = localDeadline(settings.minutes);
-  const deadline = value => value + ' min';
-  const withSymbol = (value, token) => formatUnits(value, token.decimals) + ' ' + token.symbol;
-  const amm = state.amm;
-  if (approval) {
-    const [token, value] = approval;
-    const amountLabel = formatUnits(value, token.decimals ?? 18) + ' ' + token.symbol;
-    return {
-      title: value ? 'Approve ' + token.symbol : 'Reset ' + token.symbol + ' approval',
-      tx: amm.approve(token, value),
-      summary: [['Allowance', amountLabel], ['Spender', textLink(trimHash(amm.router), '/address/' + amm.router)]],
-      hint: 'This permission applies to the Yugala router. Review the trade again after it confirms.',
-      approval,
-    };
-  }
-  if (model.isSwap) return {
-    title: 'Review swap',
-    tx: amm.swap(first, second, amount, minimum, quote.path, account, expiry),
-    summary: [['You sell', withSymbol(amount, first)], ['Minimum received', withSymbol(minimum, second)], ['Route', quote.tokens.map(token => token.symbol).join(' → ')], ['Expires in', deadline(settings.minutes)]],
-  };
-  if (model.isWrap) return {
-    title: model.unwrapping ? 'Review unwrap' : 'Review wrap',
-    tx: amm.wrap(amount, model.unwrapping),
-    summary: [['You convert', withSymbol(amount, first)], ['You receive', withSymbol(amount, second)]],
-  };
-  if (model.removing) return {
-    title: 'Review withdrawal',
-    tx: amm.remove(first, second, shares, minimum[0], minimum[1], account, expiry),
-    summary: [['LP tokens', formatUnits(shares, 18)], ['Minimum ' + first.symbol, withSymbol(minimum[0], first)], ['Minimum ' + second.symbol, withSymbol(minimum[1], second)], ['Expires in', deadline(settings.minutes)]],
-  };
-  return {
-    title: 'Review liquidity deposit',
-    tx: amm.deposit(first, second, amount, desiredY, minimum[0], minimum[1], account, expiry),
-    summary: [
-      ['Estimated deposit', withSymbol(x, first) + ' / ' + withSymbol(y, second)],
-      ['Maximum deposit', withSymbol(amount, first) + ' / ' + withSymbol(desiredY, second)],
-      ['Minimum deposit', withSymbol(minimum[0], first) + ' / ' + withSymbol(minimum[1], second)], ['Expires in', deadline(settings.minutes)],
-    ],
-    hint: model.pool?.totalSupply ? '' : 'The first deposit sets the pool’s starting price.',
-  };
-}
-
-let reviewData;
-async function ensureAccount(account) {
-  await assertNetwork(state.amm.config, walletRequest);
-  const accounts = await walletRequest('eth_accounts');
-  if (!same(account, accounts?.[0])) throw Error('The active wallet changed. Review the transaction again.');
-}
-async function review(model) {
-  if (!model.executable || state.busy) return;
-  state.busy = true;
-  setAction('Simulating transaction…', null);
-  try {
-    await ensureAccount(model.account);
-    const draft = plan(model);
-    const { fee, maxFee } = await prepare(model.account, draft.tx, state.amm.config);
-    reviewData = { ...draft, maxFee, account: model.account };
-    $('review-title').textContent = draft.title;
-    details($('review-details'), [...draft.summary, ['Estimated network fee', formatUnits(fee, 18) + ' NILA'], ['Maximum network fee', formatUnits(maxFee, 18) + ' NILA']]);
-    $('review-hint').textContent = draft.hint ?? '';
-    $('review-hint').hidden = !draft.hint;
-    $('review-dialog').showModal();
-  } catch (error) {
-    showMessage(explain(error), true);
-  } finally {
-    state.busy = false;
-    if (state.model === model) setAction(model.label, () => review(model));
-  }
-}
-
-let confirmingHash;
-async function waitForReceipt(hash, draft) {
-  if (same(confirmingHash, hash)) return;
-  confirmingHash = hash;
-  try {
-    for (let i = 0; i < 28; i++) {
-      if (i) await new Promise(resolve => setTimeout(resolve, 2800));
-      const receipt = await rpc('eth_getTransactionReceipt', [hash]).catch(() => null);
-      if (!receipt) continue;
-      const tx = await rpc('eth_getTransactionByHash', [hash]).catch(() => null);
-      if (!tx) continue;
-      if (!same(tx.blockHash, receipt.blockHash) || !same(tx.from, draft.account) ||
-          !same(tx.to, draft.tx.to) || !same(tx.input, draft.tx.data) || BigInt(tx.value) !== BigInt(draft.tx.value ?? 0)) {
-        activity('The confirmed transaction does not match the reviewed request.', hash);
-      } else if (receipt.status !== '0x1') activity('Transaction reverted on KasturiChain.', hash);
-      else if (draft.approval && await state.amm.allowance(draft.approval[0].address, draft.account) !== BigInt(draft.approval[1])) {
-        activity('Transaction confirmed. The token did not set the requested allowance.', hash);
-      } else activity('Confirmed on KasturiChain in block ' + Number(receipt.blockNumber).toLocaleString() + '.', hash);
-      writeStore(state.storageKey + '-pending', null);
-      refreshLedger().catch(() => {});
+  if (state.mode === 'create') {
+    const sym = $('tok-symbol').value.trim().toUpperCase();
+    const name = $('tok-name').value.trim();
+    const supRaw = $('tok-supply').value.trim();
+    if (!sym || !name || !supRaw) {
+      submit.disabled = true;
+      submit.textContent = state.account ? 'Enter symbol, name, and supply' : 'Connect Dhana Wallet to deploy token';
       return;
     }
-    activity('Awaiting confirmation. Check the transaction in Satya.', hash);
-  } catch (error) {
-    activity('Confirmation check unavailable. Check the transaction in Satya.', hash);
-  } finally {
-    confirmingHash = null;
-    schedule(false);
+    if (sym === 'NILA' || !/^[A-Z0-9]{1,12}$/.test(sym)) {
+      showMessage('Symbol must be 1–12 uppercase letters/digits and not NILA.', true);
+      submit.disabled = true;
+      return;
+    }
+    let supWei;
+    try {
+      supWei = readAmount(supRaw, { decimals: 18 });
+    } catch (err) {
+      showMessage(err.message, true);
+      submit.disabled = true;
+      return;
+    }
+    state.action = {
+      title: `Create Token ${sym}`,
+      rows: [
+        ['Symbol', sym],
+        ['Name', name],
+        ['Decimals', '18'],
+        ['Initial Supply', `${supRaw} ${sym}`],
+      ],
+      op: {
+        kind: 'dex-token-create',
+        symbol: sym,
+        name,
+        decimals: '18',
+        initialSupply: supWei.toString(),
+      },
+    };
+    details(detailsBox, state.action.rows);
+    submit.disabled = false;
+    submit.textContent = state.account ? `Create ${sym} Token` : 'Connect Dhana to Create';
+    return;
   }
-}
-async function broadcast() {
-  const draft = reviewData;
-  if (!draft || state.busy) return;
-  state.busy = true;
-  $('submit-wallet').disabled = true;
-  try {
-    await ensureAccount(draft.account);
-    const prepared = await prepare(draft.account, draft.tx, state.amm.config);
-    if (prepared.maxFee > draft.maxFee) throw Error('The maximum network fee changed. Review the transaction again.');
-    const hash = await walletRequest('eth_sendTransaction', [prepared.transaction]);
-    if (!/^0x[\da-f]{64}$/i.test(hash)) throw Error('The wallet returned an invalid transaction hash.');
-    const pending = { account: draft.account, tx: draft.tx, ...(draft.approval ? { approval: [draft.approval[0], String(draft.approval[1])] } : {}) };
-    writeStore(state.storageKey + '-pending', { hash, draft: pending });
-    $('review-dialog').close();
-    activity('Transaction submitted to KasturiChain.', hash);
-    const clickedLabel = $('trade-button').textContent;
-    setAction('Awaiting confirmation…', null);
-    await waitForReceipt(hash, pending);
-    if ($('trade-button').textContent === 'Awaiting confirmation…') $('trade-button').textContent = clickedLabel;
-  } catch (error) {
-    $('review-dialog').close();
-    showMessage(explain(error), true);
-  } finally {
-    state.busy = false;
-    $('submit-wallet').disabled = false;
-    if (state.action) $('trade-button').disabled = false;
-  }
-}
 
-function renderNetwork(label, live) {
-  $('network-state').textContent = label;
-  $('network-dot').classList.toggle('live', live);
-  $('network-state').parentElement.classList.toggle('live', live);
-}
-async function refreshLedger() {
-  if (!state.ready) return;
-  try {
-    const [head, count] = await Promise.all([rpc('eth_blockNumber'), state.amm.pairCount()]);
-    $('block-height').replaceChildren(textLink(Number(head).toLocaleString(), '/block/' + Number(head)));
-    $('pair-count').textContent = count.toLocaleString();
-    state.networkOk = true;
-    renderNetwork('Connected to KasturiChain', true);
-    if (state.lastCount !== count || count > 0n) {
-      if (!count) $('pools').replaceChildren(el('p', 'No pairs have been created on this deployment.'));
-      else {
-        const { pools, unreadable } = await state.amm.recentPools(count);
-        const nodes = pools.map(pool => {
-          const button = el('button', undefined, 'pool-row');
-          button.type = 'button';
-          const reserves = displayAmount(pool.reserveA, pool.first) + ' ' + pool.first.symbol + ' / ' + displayAmount(pool.reserveB, pool.second) + ' ' + pool.second.symbol;
-          button.append(el('strong', pairLabel(pool.first, pool.second)), el('small', reserves));
-          button.addEventListener('click', () => {
-            [state.first, state.second] = [pool.first, pool.second];
-            for (const asset of [state.first, state.second]) persistAsset(asset);
-            resetAmounts();
-            setMode('liquidity');
-          });
-          return button;
-        });
-        if (unreadable) nodes.push(el('p', unreadable + ' recent pairs have unreadable token metadata.'));
-        $('pools').replaceChildren(...nodes);
+  if (!state.first || !state.second || same(state.first.id, state.second.id)) {
+    submit.disabled = true;
+    submit.textContent = 'Select two different assets';
+    if (state.mode === 'swap') $('second-amount').value = '';
+    return;
+  }
+
+  const pool = findPool(state.dex.pools, state.first.id, state.second.id);
+
+  if (state.mode === 'swap') {
+    if (!pool) {
+      $('second-amount').value = '';
+      showMessage(`No ${state.first.symbol}/${state.second.symbol} pool exists yet. Create it under Liquidity.`, true);
+      submit.disabled = true;
+      submit.textContent = 'Pool unavailable';
+      return;
+    }
+    const rawIn = $('first-amount').value.trim();
+    if (!rawIn) {
+      $('second-amount').value = '';
+      submit.disabled = true;
+      submit.textContent = 'Enter amount';
+      return;
+    }
+    let amtIn;
+    try {
+      amtIn = readAmount(rawIn, state.first);
+    } catch (err) {
+      $('second-amount').value = '';
+      showMessage(err.message, true);
+      submit.disabled = true;
+      return;
+    }
+    const inIsA = pool.assetA === state.first.id;
+    const rIn = BigInt(inIsA ? pool.reserveA : pool.reserveB);
+    const rOut = BigInt(inIsA ? pool.reserveB : pool.reserveA);
+    const out = quoteSwapOut(amtIn, rIn, rOut);
+    if (out <= 0n) {
+      $('second-amount').value = '0';
+      showMessage('Insufficient pool liquidity for this input amount.', true);
+      submit.disabled = true;
+      return;
+    }
+    $('second-amount').value = displayAmount(out, state.second, 6);
+    const minOut = less(out, state.settings.slippage);
+    if (minOut <= 0n) {
+      showMessage('Output too small after slippage.', true);
+      submit.disabled = true;
+      return;
+    }
+    if (state.account && assetBalanceFor(state.first, state.account, state.dex.tokens) < amtIn) {
+      showMessage(`Insufficient ${state.first.symbol} balance.`, true);
+      submit.disabled = true;
+      return;
+    }
+    state.action = {
+      title: `Swap ${state.first.symbol} → ${state.second.symbol}`,
+      rows: [
+        ['Sell', `${displayAmount(amtIn, state.first)} ${state.first.symbol}`],
+        ['Expected Output', `${displayAmount(out, state.second)} ${state.second.symbol}`],
+        [`Minimum (${state.settings.slippage / 100}% slippage)`, `${displayAmount(minOut, state.second)} ${state.second.symbol}`],
+        ['Pool Fee', '0.30%'],
+      ],
+      op: {
+        kind: 'dex-swap',
+        poolId: pool.poolId,
+        assetIn: state.first.id,
+        amountIn: amtIn.toString(),
+        minAmountOut: minOut.toString(),
+      },
+    };
+    details(detailsBox, state.action.rows);
+    submit.disabled = false;
+    submit.textContent = state.account ? `Swap ${state.first.symbol} for ${state.second.symbol}` : 'Connect Dhana to Swap';
+    return;
+  }
+
+  // Liquidity mode
+  if (!state.removing) {
+    const raw1 = $('first-amount').value.trim();
+    const raw2 = $('second-amount').value.trim();
+    if (!raw1 || !raw2) {
+      submit.disabled = true;
+      submit.textContent = pool ? 'Enter both deposit amounts' : 'Enter initial pool amounts';
+      return;
+    }
+    let amt1, amt2;
+    try {
+      amt1 = readAmount(raw1, state.first);
+      amt2 = readAmount(raw2, state.second);
+    } catch (err) {
+      showMessage(err.message, true);
+      submit.disabled = true;
+      return;
+    }
+    if (state.account) {
+      if (assetBalanceFor(state.first, state.account, state.dex.tokens) < amt1) {
+        showMessage(`Insufficient ${state.first.symbol} balance.`, true);
+        submit.disabled = true;
+        return;
       }
-      state.lastCount = count;
+      if (assetBalanceFor(state.second, state.account, state.dex.tokens) < amt2) {
+        showMessage(`Insufficient ${state.second.symbol} balance.`, true);
+        submit.disabled = true;
+        return;
+      }
     }
-  } catch (error) {
-    state.networkOk = false;
-    renderNetwork('KasturiChain connection unavailable', false);
-    setAction('Retry network connection', () => refreshLedger().then(() => schedule()));
+    if (!pool) {
+      const lp = isqrt(amt1 * amt2);
+      if (lp <= minLiquidity) {
+        showMessage('Initial liquidity product too small (must exceed 1000 wei LP).', true);
+        submit.disabled = true;
+        return;
+      }
+      state.action = {
+        title: `Create ${state.first.symbol}/${state.second.symbol} Pool`,
+        rows: [
+          ['Deposit A', `${displayAmount(amt1, state.first)} ${state.first.symbol}`],
+          ['Deposit B', `${displayAmount(amt2, state.second)} ${state.second.symbol}`],
+          ['Initial LP Shares', (lp - minLiquidity).toString()],
+        ],
+        op: {
+          kind: 'dex-pool-create',
+          assetA: state.first.id,
+          assetB: state.second.id,
+          amountA: amt1.toString(),
+          amountB: amt2.toString(),
+        },
+      };
+      details(detailsBox, state.action.rows);
+      submit.disabled = false;
+      submit.textContent = state.account ? 'Create Liquidity Pool' : 'Connect Dhana to Create Pool';
+      return;
+    }
+
+    const flip = state.first.id > state.second.id;
+    const dA = flip ? amt2 : amt1;
+    const dB = flip ? amt1 : amt2;
+    const minA = less(dA, state.settings.slippage) || 1n;
+    const minB = less(dB, state.settings.slippage) || 1n;
+    state.action = {
+      title: `Add Liquidity to ${state.first.symbol}/${state.second.symbol}`,
+      rows: [
+        ['Desired ' + state.first.symbol, displayAmount(amt1, state.first)],
+        ['Desired ' + state.second.symbol, displayAmount(amt2, state.second)],
+        ['Slippage Guard', `${state.settings.slippage / 100}%`],
+      ],
+      op: {
+        kind: 'dex-liquidity-add',
+        poolId: pool.poolId,
+        amountADesired: dA.toString(),
+        amountBDesired: dB.toString(),
+        amountAMin: minA.toString(),
+        amountBMin: minB.toString(),
+      },
+    };
+    details(detailsBox, state.action.rows);
+    submit.disabled = false;
+    submit.textContent = state.account ? 'Add Liquidity' : 'Connect Dhana to Add Liquidity';
+    return;
   }
+
+  // Remove liquidity
+  if (!pool) {
+    showMessage(`No ${state.first.symbol}/${state.second.symbol} pool exists.`, true);
+    submit.disabled = true;
+    return;
+  }
+  const lpStr = $('lp-amount').value.trim();
+  if (!/^[1-9]\d{0,70}$/.test(lpStr)) {
+    submit.disabled = true;
+    submit.textContent = 'Enter LP shares (integer wei)';
+    return;
+  }
+  const lpAmt = BigInt(lpStr);
+  if (state.account && poolLpBalanceFor(pool, state.account.address) < lpAmt) {
+    showMessage('Insufficient LP shares in connected wallet.', true);
+    submit.disabled = true;
+    return;
+  }
+  const totalLp = BigInt(pool.totalLp);
+  const estA = (lpAmt * BigInt(pool.reserveA)) / totalLp;
+  const estB = (lpAmt * BigInt(pool.reserveB)) / totalLp;
+  const aInfo = assetById(pool.assetA);
+  const bInfo = assetById(pool.assetB);
+  state.action = {
+    title: 'Remove Pool Liquidity',
+    rows: [
+      ['Burn LP Shares', lpStr],
+      [`Est. ${aInfo.symbol}`, displayAmount(estA, aInfo)],
+      [`Est. ${bInfo.symbol}`, displayAmount(estB, bInfo)],
+    ],
+    op: {
+      kind: 'dex-liquidity-remove',
+      poolId: pool.poolId,
+      lpAmount: lpStr,
+      amountAMin: (less(estA, state.settings.slippage) || 1n).toString(),
+      amountBMin: (less(estB, state.settings.slippage) || 1n).toString(),
+    },
+  };
+  details(detailsBox, state.action.rows);
+  submit.disabled = false;
+  submit.textContent = state.account ? 'Remove Liquidity' : 'Connect Dhana to Remove';
 }
 
-async function start() {
-  $('wallet').disabled = true;
+function openTokenModal(which) {
+  state.activeDialogTarget = which;
+  $('token-filter').value = '';
+  renderTokenList();
+  $('token-dialog').showModal();
+}
+
+function renderTokenList() {
+  const q = $('token-filter').value.trim().toLowerCase();
+  const list = state.assets.filter(a => !q || a.symbol.toLowerCase().includes(q) || a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q));
+  const box = $('token-list');
+  box.replaceChildren(...list.map(asset => {
+    const btn = el('button', undefined, 'token-option');
+    btn.type = 'button';
+    const meta = el('div');
+    meta.append(el('strong', asset.symbol), el('small', asset.name));
+    const bal = state.account ? el('span', displayAmount(assetBalanceFor(asset, state.account, state.dex.tokens), asset, 4)) : el('span', '');
+    btn.append(tokenSymbol(asset), meta, bal);
+    btn.addEventListener('click', () => {
+      const otherKey = state.activeDialogTarget === 'first' ? 'second' : 'first';
+      if (state[otherKey]?.id === asset.id) {
+        state[otherKey] = state[state.activeDialogTarget];
+      }
+      state[state.activeDialogTarget] = asset;
+      $('token-dialog').close();
+      renderMode();
+    });
+    return btn;
+  }));
+}
+
+async function connectDhana() {
+  if (!window.dhana?.submitOperation) {
+    activity('Install or update Dhana Wallet to v1.1.0+ first ·', 'https://satya.yugala.org/wallet', 'Open Dhana Wallet ↗');
+    throw Error('Dhana Wallet extension not detected.');
+  }
+  const acc = await window.dhana.connect();
+  state.account = acc;
+  renderAccount();
+  updateFormState();
+  return acc;
+}
+
+async function refreshDexState() {
   try {
-    const response = await fetch('/network.json', { cache: 'no-store' });
-    if (!response.ok) throw Error('The network configuration is unavailable.');
-    state.amm = new Amm(await response.json());
-    await state.amm.verify();
-    state.storageKey = 'yugala-dex-' + state.amm.config.genesisHash;
-    state.ready = true;
-    state.networkOk = true;
-    $('wallet').disabled = false;
+    const [status, dex] = await Promise.all([mantraGet('/status'), mantraGet('/dex')]);
+    state.status = status;
+    state.dex = dex;
+    state.assets = [
+      native,
+      ...(dex.tokens || []).map(([id, t]) => ({ id, symbol: t.symbol, name: t.name, decimals: Number(t.decimals || 18) })),
+    ];
+    if (!state.second && state.assets.length > 1) {
+      state.second = state.assets[1];
+    } else if (state.second && state.second.id !== 'NILA') {
+      state.second = state.assets.find(a => a.id === state.second.id) || state.assets[1] || null;
+    }
+    if (state.account?.address) {
+      state.account = await mantraGet(`/account?address=${encodeURIComponent(state.account.address)}`).catch(() => state.account);
+    }
+    $('network-state').textContent = `Connected · Mantra v${status.version} (#${BigInt(status.height).toLocaleString('en-US')})`;
+    $('network-dot').style.background = '#2f8f63';
+    renderSidebar();
     renderMode();
-    $('contract-list').replaceChildren(...Object.entries({ wrapped: 'Wrapped NILA', factory: 'Pair factory', router: 'Trade router' }).map(([key, title]) => {
-      const address = state.amm.config.contracts[key].address;
-      const row = el('li');
-      row.append(textLink(title + ' · ' + trimHash(address) + ' ↗', '/address/' + address));
-      return row;
-    }));
-    schedule();
-    await refreshLedger();
-    const saved = readStore(state.storageKey + '-assets', []);
-    if (Array.isArray(saved)) {
-      const matches = await Promise.allSettled(saved.filter(isAddress).slice(0, 50).map(address => state.amm.token(address)));
-      for (const match of matches) if (match.status === 'fulfilled') persistAsset(match.value);
-    }
-    if (readStore(state.storageKey + '-connected', false) && findWallet()) {
-      state.wallet = findWallet();
-      observeWallet(state.wallet);
-      await walletRequest('eth_accounts').then(verifyWallet).catch(() => {});
-      renderWallet();
-      schedule();
-    }
-    const pending = readStore(state.storageKey + '-pending', null);
-    if (pending && /^0x[\da-f]{64}$/i.test(pending.hash)) waitForReceipt(pending.hash, pending.draft);
-    setInterval(async () => {
-      if (document.hidden) return;
-      await refreshLedger();
-      if (!state.busy && !$('review-dialog').open) schedule(false);
-    }, 15000);
-  } catch (error) {
-    renderNetwork('KasturiChain verification unavailable', false);
-    showMessage(explain(error), true);
-    setAction('Retry network connection', start);
+  } catch (err) {
+    $('network-state').textContent = err.message || 'Mantra node unavailable';
+    $('network-dot').style.background = '#b84234';
   }
 }
 
-for (const link of document.querySelectorAll('[data-mode]')) {
-  link.addEventListener('click', event => {
-    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    setMode(link.dataset.mode);
-  });
-}
-window.addEventListener('popstate', () => setMode(modeFromPath(), false));
-for (const id of ['first-amount', 'second-amount', 'lp-amount']) $(id).addEventListener('input', () => schedule());
-for (const which of ['first', 'second']) $(which + '-token').addEventListener('click', () => openTokens(which));
-$('token-filter').addEventListener('input', () => {
-  $('import-status').hidden = true;
-  renderTokens();
-});
-$('import-token').addEventListener('click', importToken);
-$('flip').addEventListener('click', () => {
-  if (state.mode === 'wrap') state.unwrapping = !state.unwrapping;
-  else [state.first, state.second] = [state.second, state.first];
-  resetAmounts();
-  renderMode();
-  schedule();
-});
-$('first-max').addEventListener('click', () => {
-  const { balances, first } = state.model ?? {};
-  if (!balances || !first) return;
-  $('first-amount').value = formatUnits(balances[0], first.decimals);
-  schedule();
-});
-$('lp-max').addEventListener('click', () => {
-  if (!state.model?.pool?.lpBalance) return;
-  $('lp-amount').value = formatUnits(state.model.pool.lpBalance, 18);
-  schedule();
-});
-for (const [id, removing] of [['deposit-tab', false], ['remove-tab', true]]) {
-  $(id).addEventListener('click', () => {
-    if (state.removing === removing) return;
-    state.removing = removing;
-    resetAmounts();
+function wireEvents() {
+  for (const link of document.querySelectorAll('nav [data-mode], a.wordmark[data-mode]')) {
+    link.addEventListener('click', ev => {
+      ev.preventDefault();
+      state.mode = link.dataset.mode;
+      history.pushState(null, '', paths[state.mode]);
+      renderMode();
+    });
+  }
+  window.addEventListener('popstate', () => {
+    state.mode = modeFromPath();
     renderMode();
-    schedule();
+  });
+  $('deposit-tab').addEventListener('click', () => { state.removing = false; renderMode(); });
+  $('remove-tab').addEventListener('click', () => { state.removing = true; renderMode(); });
+  $('first-token').addEventListener('click', () => openTokenModal('first'));
+  $('second-token').addEventListener('click', () => openTokenModal('second'));
+  $('token-filter').addEventListener('input', renderTokenList);
+  $('flip').addEventListener('click', () => {
+    const tmp = state.first;
+    state.first = state.second;
+    state.second = tmp;
+    renderMode();
+  });
+  $('first-max').addEventListener('click', () => {
+    if (!state.account || !state.first) return;
+    $('first-amount').value = displayAmount(assetBalanceFor(state.first, state.account, state.dex.tokens), state.first, 18);
+    updateFormState();
+  });
+  $('lp-max').addEventListener('click', () => {
+    const pool = findPool(state.dex.pools, state.first?.id, state.second?.id);
+    if (!state.account || !pool) return;
+    $('lp-amount').value = poolLpBalanceFor(pool, state.account.address).toString();
+    updateFormState();
+  });
+  for (const id of ['first-amount', 'second-amount', 'lp-amount', 'tok-symbol', 'tok-name', 'tok-supply']) {
+    $(id).addEventListener('input', updateFormState);
+  }
+  $('wallet').addEventListener('click', async () => {
+    if (state.account) {
+      $('account-address').textContent = state.account.address;
+      $('account-dialog').showModal();
+    } else {
+      await connectDhana().catch(err => showMessage(err.message, true));
+    }
+  });
+  $('disconnect').addEventListener('click', () => {
+    state.account = null;
+    $('account-dialog').close();
+    updateFormState();
+  });
+  $('settings').addEventListener('click', () => {
+    $('slippage').value = String(state.settings.slippage / 100);
+    $('settings-dialog').showModal();
+  });
+  for (const preset of document.querySelectorAll('[data-slippage]')) {
+    preset.addEventListener('click', () => { $('slippage').value = preset.dataset.slippage; });
+  }
+  $('settings-form').addEventListener('submit', ev => {
+    ev.preventDefault();
+    const bps = Math.round(Number($('slippage').value) * 100);
+    if (Number.isInteger(bps) && bps >= 1 && bps <= 9999) {
+      state.settings.slippage = bps;
+      writeStore('yugala-dex-settings', state.settings);
+    }
+    $('settings-dialog').close();
+    updateFormState();
+  });
+  for (const closeBtn of document.querySelectorAll('dialog .close')) {
+    closeBtn.addEventListener('click', () => closeBtn.closest('dialog').close());
+  }
+  $('trade').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    if (!state.account) {
+      await connectDhana().catch(err => showMessage(err.message, true));
+      return;
+    }
+    if (!state.action) return;
+    details($('review-details'), state.action.rows);
+    $('review-title').textContent = state.action.title;
+    $('review-dialog').showModal();
+  });
+  $('submit-wallet').addEventListener('click', async () => {
+    if (!state.action || state.busy) return;
+    const btn = $('submit-wallet');
+    state.busy = true;
+    btn.disabled = true;
+    btn.textContent = 'Approve in Dhana Wallet…';
+    try {
+      const receipt = await window.dhana.submitOperation(state.action.op);
+      $('review-dialog').close();
+      activity(
+        `Finalized at Mantra block #${receipt.height}!`,
+        `https://satya.yugala.org/mantra?q=${encodeURIComponent(receipt.id)}`,
+        'View Tx in Explorer ↗'
+      );
+      if (state.mode === 'create') {
+        $('tok-symbol').value = '';
+        $('tok-name').value = '';
+        $('tok-supply').value = '';
+      } else {
+        $('first-amount').value = '';
+        if (state.mode !== 'swap') $('second-amount').value = '';
+        $('lp-amount').value = '';
+      }
+      await refreshDexState();
+    } catch (err) {
+      showMessage(err.message || 'Transaction failed', true);
+      $('review-dialog').close();
+    } finally {
+      state.busy = false;
+      btn.disabled = false;
+      btn.textContent = 'Approve in Dhana Wallet';
+    }
   });
 }
-$('trade').addEventListener('submit', event => {
-  event.preventDefault();
-  if (!state.busy) state.action?.();
-});
-$('wallet').addEventListener('click', () => {
-  if (!state.account) { connect(); return; }
-  $('account-address').replaceChildren(textLink(state.account, '/address/' + state.account));
-  $('account-dialog').showModal();
-});
-$('disconnect').addEventListener('click', () => {
-  state.account = null;
-  state.walletError = false;
-  writeStore(state.storageKey + '-connected', false);
-  $('account-dialog').close();
-  renderWallet();
-  schedule();
-});
-$('settings').addEventListener('click', () => {
-  $('slippage').value = state.settings.slippage / 100;
-  $('deadline').value = state.settings.minutes;
-  $('settings-dialog').showModal();
-});
-for (const button of document.querySelectorAll('[data-slippage]')) button.addEventListener('click', () => { $('slippage').value = button.dataset.slippage; });
-$('settings-form').addEventListener('submit', event => {
-  event.preventDefault();
-  const settings = { slippage: Math.round(Number($('slippage').value) * 100), minutes: Number($('deadline').value) };
-  if (!validSettings(settings)) return;
-  state.settings = settings;
-  writeStore('yugala-dex-settings', settings);
-  $('settings-dialog').close();
-  schedule();
-});
-$('submit-wallet').addEventListener('click', broadcast);
-for (const button of document.querySelectorAll('dialog .close')) button.addEventListener('click', () => button.closest('dialog').close());
+
+wireEvents();
 renderMode();
-start();
+refreshDexState();
+setInterval(refreshDexState, 8000);

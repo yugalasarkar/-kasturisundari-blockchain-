@@ -4,7 +4,7 @@ import {
   collectiblesAbi,collectiblesRuntimeHash,discoverEdition,loadEditionManifest,marketAbi,marketRuntimeHash,prepareEditionTransaction,recoverEdition,
   sendWalletTransaction,viewCall,walletAccount,zeroFeeNetwork,
 } from './edition.js';
-import {loadOnChainNfts} from './onchain-catalog.js';
+import {fetchMetadata, loadOnChainNfts, resolveContentUrl} from './onchain-catalog.js';
 
 const erc721=new Interface([
   'function ownerOf(uint256) view returns (address)',
@@ -144,33 +144,73 @@ export function editionRoute(route, context) {
     });
   }
 
-  function showMarket() {
-    page('Yugala NFT Gallery & Market', 'Discover official heritage NFTs, community collectibles, and fixed-price trades in NILA.');
-    verifiedView(content(), async (_, section) => {
-      const marketAddress = config.market;
-      const collectionAddress = config.collectibles;
-      if (!isAddress(marketAddress) || !isAddress(collectionAddress)) throw new Error('The market contracts are unavailable.');
-      const [marketCode, collectionCode] = await Promise.all([
-        rpc('eth_getCode', [marketAddress, 'latest']), rpc('eth_getCode', [collectionAddress, 'latest']),
+  async function showMarket() {
+    page('Satya NFT Gallery & Market · Mantra', 'Atomic post-quantum Satya NFT trading settled directly in native NILA via Dhana Wallet (Ed25519 + ML-DSA-65).');
+    const section = content();
+    const api = '/mantra-api/v1';
+    const mantraRead = async (path) => {
+      const res = await fetch(api + path, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    };
+
+    try {
+      const [marketData, recData] = await Promise.all([
+        mantraRead('/market'),
+        mantraRead('/satya/records').catch(() => ({ records: [] })),
       ]);
-      if (!same(keccak256(marketCode), marketRuntimeHash) || !same(keccak256(collectionCode), collectiblesRuntimeHash)) {
-        throw new Error('The market contract fingerprints do not match.');
+
+      const recordsById = new Map((recData.records || []).map((r) => [r.id, r]));
+      const listingsByToken = new Map(marketData.listings || []);
+      const rawNfts = marketData.nfts || [];
+
+      const items = await Promise.all(rawNfts.map(async ([tokenId, nft]) => {
+        const rec = recordsById.get(nft.recordId) || null;
+        const meta = nft.tokenUri ? await fetchMetadata(nft.tokenUri).catch(() => null) : null;
+        const listing = listingsByToken.get(tokenId) || null;
+        const title = meta?.name || rec?.title || `Satya NFT #${tokenId.slice(0, 12)}…`;
+        const imageUrl = meta?.image ? resolveContentUrl(meta.image) : '';
+        return {
+          tokenId,
+          owner: nft.owner || nft.legacyOwner || '',
+          pendingLegacy: !nft.owner && Boolean(nft.legacyOwner),
+          recordId: nft.recordId,
+          nativeEditionId: rec?.nativeEditionId || null,
+          title,
+          description: meta?.description || '',
+          imageUrl,
+          listing,
+        };
+      }));
+
+      if (marketData.version !== '4') {
+        notice(section, `Mantra node protocol is currently v${marketData.version}. Atomic NFT listings activate automatically at Mantra v4.`);
+      }
+      if (!window.dhana?.submitOperation) {
+        const walNotice = el('p', 'Install or unlock Dhana Wallet v1.1.0+ to list, buy, or cancel Satya NFTs with Ed25519 + ML-DSA-65 · ', 'notice');
+        walNotice.append(link('Open Dhana Wallet (/wallet)', '/wallet'));
+        section.append(walNotice);
       }
 
-      const {items} = await loadOnChainNfts(config, rpc);
+      const requireDhana = async () => {
+        if (!window.dhana?.submitOperation) {
+          throw new Error('Install or update Dhana Wallet (/wallet) to v1.1.0+ and reload this page.');
+        }
+        return window.dhana.connect();
+      };
 
       const toolbar = el('div', null, 'market-toolbar');
       const tabs = el('div', null, 'filter-tabs');
       const filters = [
         ['all', `All NFTs (${items.length})`],
-        ['official', `Official Heritage (${items.filter((i) => i.category === 'heritage' || i.category === 'edition').length})`],
         ['sale', `For Sale (${items.filter((i) => Boolean(i.listing)).length})`],
-        ['collectible', `Collectibles (${items.filter((i) => i.category === 'collectible').length})`],
+        ['editions', `Full Scriptures (${items.filter((i) => Boolean(i.nativeEditionId)).length})`],
       ];
       let activeFilter = 'all';
       const searchInput = el('input');
       searchInput.type = 'search';
-      searchInput.placeholder = 'Search by title, owner, or token ID…';
+      searchInput.placeholder = 'Search title, निल१… owner, or token ID…';
       searchInput.style.maxWidth = '19rem';
 
       const gridHost = el('div');
@@ -179,11 +219,10 @@ export function editionRoute(route, context) {
       function renderCards() {
         const query = searchInput.value.trim().toLowerCase();
         const visible = items.filter((item) => {
-          if (activeFilter === 'official' && item.category !== 'heritage' && item.category !== 'edition') return false;
           if (activeFilter === 'sale' && !item.listing) return false;
-          if (activeFilter === 'collectible' && item.category !== 'collectible') return false;
+          if (activeFilter === 'editions' && !item.nativeEditionId) return false;
           if (query) {
-            const hay = `${item.title} ${item.collectionLabel} ${item.owner} ${item.tokenId} ${item.contract}`.toLowerCase();
+            const hay = `${item.title} ${item.owner} ${item.tokenId} ${item.recordId}`.toLowerCase();
             if (!hay.includes(query)) return false;
           }
           return true;
@@ -205,24 +244,28 @@ export function editionRoute(route, context) {
             card.append(picture);
           }
           const badgeRow = el('div');
-          badgeRow.append(el('span', item.collectionLabel, 'badge'));
+          badgeRow.append(el('span', item.nativeEditionId ? 'Mantra Scripture NFT' : 'Satya Heritage NFT', 'badge nft'));
           if (item.listing) badgeRow.append(el('span', `${formatEther(item.listing.price)} NILA`, 'badge sale'));
           card.append(badgeRow, el('h3', item.title));
           if (item.description) {
             const desc = item.description.length > 120 ? item.description.slice(0, 117) + '…' : item.description;
             card.append(el('p', desc, 'meta-line'));
           }
-          const shortOwner = item.owner.slice(0, 8) + '…' + item.owner.slice(-4);
+          const shortOwner = item.owner ? (item.owner.slice(0, 12) + '…' + item.owner.slice(-6)) : 'Unclaimed';
           const shortToken = item.tokenId.length > 14 ? item.tokenId.slice(0, 10) + '…' : item.tokenId;
+          const ownerNode = item.owner.startsWith('निल१')
+            ? link(shortOwner, '/mantra?q=' + encodeURIComponent(item.owner))
+            : `${shortOwner} (legacy pending)`;
           details(card, [
-            ['Token ID', link(shortToken, item.tokenPath)],
-            ['Owner', link(shortOwner, config.explorer + '/address/' + item.owner)],
+            ['Token ID', shortToken],
+            ['Owner', ownerNode],
             item.listing ? ['Sale price', formatEther(item.listing.price) + ' NILA'] : null,
           ]);
           const rowLinks = el('div', null, 'link-row');
-          rowLinks.append(link('Inspect NFT', item.tokenPath));
-          if (item.recordPath) rowLinks.append(link('Source / verify', config.explorer + item.recordPath));
-          card.append(rowLinks);
+          if (item.nativeEditionId) {
+            rowLinks.append(link('Read UTF-8 on Mantra', api + '/editions/' + item.nativeEditionId + '/text'));
+          }
+          if (rowLinks.childNodes.length) card.append(rowLinks);
 
           if (item.listing) {
             const actions = el('div', null, 'market-actions');
@@ -232,22 +275,29 @@ export function editionRoute(route, context) {
             card.append(actions);
             const output = status(card);
             buy.addEventListener('click', () => void run(buy, output, async () => {
-              const wallet = await walletAccount(config);
-              const hash = await sendWalletTransaction(config, rpc, wallet, {
-                from: wallet.account, to: marketAddress,
-                data: marketAbi.encodeFunctionData('buy', [item.listing.listingId]),
-                value: toQuantity(item.listing.price), chainId: toQuantity(config.chainId),
+              const wallet = await requireDhana();
+              if (wallet.address === item.listing.seller) {
+                throw new Error('You already own this listed NFT.');
+              }
+              output.textContent = 'Approve atomic purchase in Dhana Wallet…';
+              const receipt = await window.dhana.submitOperation({
+                kind: 'nft-buy',
+                tokenId: item.tokenId,
+                maxPrice: item.listing.price,
               });
-              output.replaceChildren('Purchase submitted. ', txLink(hash));
+              output.replaceChildren(`Purchased & settled at Mantra block #${receipt.height}! `, link('Refresh Market', '/market'));
             }));
             cancel.addEventListener('click', () => void run(cancel, output, async () => {
-              const wallet = await walletAccount(config, item.listing.seller);
-              const hash = await sendWalletTransaction(config, rpc, wallet, {
-                from: wallet.account, to: marketAddress,
-                data: marketAbi.encodeFunctionData('cancel', [item.listing.listingId]),
-                chainId: toQuantity(config.chainId),
+              const wallet = await requireDhana();
+              if (wallet.address !== item.listing.seller) {
+                throw new Error('Connect the seller निल१ wallet to cancel this listing.');
+              }
+              output.textContent = 'Approve cancellation in Dhana Wallet…';
+              const receipt = await window.dhana.submitOperation({
+                kind: 'nft-cancel',
+                tokenId: item.tokenId,
               });
-              output.replaceChildren('Cancellation submitted. ', txLink(hash));
+              output.replaceChildren(`Listing canceled at block #${receipt.height}! `, link('Refresh Market', '/market'));
             }));
           }
           cardGrid.append(card);
@@ -272,140 +322,65 @@ export function editionRoute(route, context) {
       section.append(toolbar, gridHost);
       renderCards();
 
-      const sell = content('Sell or list an NFT');
+      const sell = content('List a Satya NFT for Sale (Mantra v4)');
       sell.id = 'sell';
       if (location.hash === '#sell') requestAnimationFrame(() => sell.scrollIntoView());
-      const detectBtn = el('button', 'Find NFTs in my wallet', 'secondary');
+      notice(sell, 'Direct instant settlement: when a buyer pays in NILA, proceeds go straight into your निल१ balance inside the same atomic transaction (no withdrawal step required).');
+      const detectBtn = el('button', 'Find Satya NFTs in my Dhana Wallet', 'secondary');
       const ownedBox = el('div', null, 'wallet-owned-list');
       const form = el('form', null, 'edition-controls');
-      const nft = field(form, 'ERC‑721 contract address', 'nft', 'text', true);
-      const token = field(form, 'Token ID', 'token', 'text', true);
-      const price = field(form, 'Price in NILA', 'price', 'text', true);
+      const token = field(form, 'Satya NFT Token ID', 'token', 'text', true);
+      const price = field(form, 'Sale Price (NILA)', 'price', 'text', true);
       price.inputMode = 'decimal';
-      const approve = el('button', '1. Approve for sale', 'secondary');
-      approve.type = 'button';
-      const list = button(form, '2. List on Yugala Market');
-      form.append(approve);
+      const listBtn = button(form, 'Sign & List with Dhana Wallet');
       sell.append(detectBtn, ownedBox, form);
       const saleStatus = status(sell);
 
       detectBtn.addEventListener('click', () => void run(detectBtn, saleStatus, async () => {
-        const wallet = await walletAccount(config);
-        const mine = items.filter((item) => same(item.owner, wallet.account));
+        const wallet = await requireDhana();
+        const mine = items.filter((item) => item.owner === wallet.address);
         ownedBox.replaceChildren();
         if (!mine.length) {
-          saleStatus.textContent = 'No minted NFTs found in the connected wallet.';
+          saleStatus.textContent = `No Satya NFTs owned by ${wallet.address.slice(0, 14)}…`;
           return;
         }
-        saleStatus.textContent = `Found ${mine.length} NFT(s) owned by your wallet. Click one to fill the listing form.`;
+        saleStatus.textContent = `Found ${mine.length} NFT(s) in your Dhana Wallet. Click one to select:`;
         for (const item of mine) {
-          const pick = el('button', `${item.title} (#${item.tokenId.length > 8 ? item.tokenId.slice(0, 6) + '…' : item.tokenId})`, 'secondary');
+          const pick = el('button', `${item.title} (#${item.tokenId.slice(0, 8)}…)`, 'secondary');
           pick.type = 'button';
           pick.addEventListener('click', () => {
-            nft.value = item.contract;
             token.value = item.tokenId;
-            saleStatus.textContent = `Selected "${item.title}". Enter a price in NILA, approve, then list.`;
+            saleStatus.textContent = `Selected "${item.title}". Enter a price in NILA and click List.`;
           });
           ownedBox.append(pick);
         }
       }));
 
-      async function owned() {
-        const address = nft.value.trim(), id = token.value.trim();
-        if (!isAddress(address) || !tokenNumber(id)) throw new Error('Enter a valid ERC‑721 contract and token ID.');
-        const wallet = await walletAccount(config);
-        const [owner] = await viewCall(rpc, erc721, address, 'ownerOf', [id]);
-        if (!same(wallet.account, owner)) throw new Error('Connect the wallet that currently owns this NFT.');
-        return {address, id, wallet};
-      }
-      approve.addEventListener('click', () => void run(approve, saleStatus, async () => {
-        const {address, id, wallet} = await owned();
-        const hash = await sendWalletTransaction(config, rpc, wallet, {
-          from: wallet.account, to: address,
-          data: erc721.encodeFunctionData('approve', [marketAddress, id]), chainId: toQuantity(config.chainId),
-        });
-        saleStatus.replaceChildren('Approval submitted. Wait for confirmation, then click step 2. ', txLink(hash));
-      }));
       form.addEventListener('submit', (event) => {
         event.preventDefault();
-        void run(list, saleStatus, async () => {
-          const {address, id, wallet} = await owned();
+        void run(listBtn, saleStatus, async () => {
+          const id = token.value.trim();
           const amount = price.value.trim();
-          if (!/^\d{1,28}(?:\.\d{1,18})?$/.test(amount) || parseEther(amount) <= 0n) {
-            throw new Error('Enter a positive price with up to 18 decimals.');
+          if (!id || !/^\d{1,28}(?:\.\d{1,18})?$/.test(amount) || parseEther(amount) <= 0n) {
+            throw new Error('Enter a valid Token ID and a positive price in NILA.');
           }
-          const [[approved], [operator]] = await Promise.all([
-            viewCall(rpc, erc721, address, 'getApproved', [id]),
-            viewCall(rpc, erc721, address, 'isApprovedForAll', [wallet.account, marketAddress]),
-          ]);
-          if (!same(approved, marketAddress) && !operator) {
-            throw new Error('Approve this token first (button 1) and wait for block confirmation.');
+          const wallet = await requireDhana();
+          const target = items.find((i) => i.tokenId === id);
+          if (target && target.owner !== wallet.address) {
+            throw new Error('Your connected निल१ wallet does not own this Token ID.');
           }
-          const hash = await sendWalletTransaction(config, rpc, wallet, {
-            from: wallet.account, to: marketAddress,
-            data: marketAbi.encodeFunctionData('list', [address, id, parseEther(amount)]), chainId: toQuantity(config.chainId),
+          saleStatus.textContent = 'Approve listing signature in Dhana Wallet…';
+          const receipt = await window.dhana.submitOperation({
+            kind: 'nft-list',
+            tokenId: id,
+            price: parseEther(amount).toString(),
           });
-          saleStatus.replaceChildren('Listing submitted! ', txLink(hash));
+          saleStatus.replaceChildren(`Listed on Mantra v4 at block #${receipt.height}! `, link('Refresh Market', '/market'));
         });
       });
-
-      const create = content('Mint a collectible');
-      create.id = 'mint';
-      if (location.hash === '#mint') requestAnimationFrame(() => create.scrollIntoView());
-      notice(create, 'Community collectibles: anyone may mint an ERC‑721 item here for the standard network fee. Official scripture and heritage certification remains restricted to the publisher wallet.');
-      const mintForm = el('form', null, 'edition-controls');
-      const name = field(mintForm, 'Title', 'mint-name', 'text', true);
-      const summary = field(mintForm, 'Description', 'mint-description');
-      const image = field(mintForm, 'Public image link (IPFS or HTTPS)', 'mint-image', 'text', true);
-      const mint = button(mintForm, 'Review mint in wallet');
-      create.append(mintForm);
-      const mintStatus = status(create);
-      mintForm.addEventListener('submit', (event) => {
-        event.preventDefault();
-        void run(mint, mintStatus, async () => {
-          const title = name.value.trim(), description = summary.value.trim(), uri = image.value.trim();
-          if (!title || !toSafeUrl(uri) || new TextEncoder().encode(title).length > 120
-              || new TextEncoder().encode(description).length > 1200 || new TextEncoder().encode(uri).length > 700) {
-            throw new Error('Use a short title, a short description, and a valid public image URL.');
-          }
-          const wallet = await walletAccount(config);
-          const hash = await sendWalletTransaction(config, rpc, wallet, {
-            from: wallet.account, to: collectionAddress,
-            data: collectiblesAbi.encodeFunctionData('mint', [title, description, uri]), chainId: toQuantity(config.chainId),
-          });
-          mintStatus.replaceChildren('Mint submitted. ', txLink(hash));
-          for (let i = 0; i < 15; i++) {
-            await new Promise((resolve) => setTimeout(resolve, 2200));
-            const receipt = await rpc('eth_getTransactionReceipt', [hash]);
-            if (!receipt) continue;
-            const log = receipt.logs.find((l) => same(l.address, collectionAddress)
-              && same(l.topics[0], collectiblesAbi.getEvent('CollectibleMinted').topicHash));
-            if (receipt.status !== '0x1' || !log) throw new Error('The NFT mint was not confirmed.');
-            const id = collectiblesAbi.parseLog(log).args.tokenId;
-            nft.value = collectionAddress;
-            token.value = String(id);
-            mintStatus.replaceChildren('NFT #' + id + ' minted. Listing form pre-filled above. ', txLink(hash));
-            break;
-          }
-        });
-      });
-
-      const proceeds = content('Sale proceeds');
-      const withdraw = el('button', 'Check and withdraw my proceeds');
-      proceeds.append(withdraw);
-      const withdrawal = status(proceeds);
-      withdraw.addEventListener('click', () => void run(withdraw, withdrawal, async () => {
-        const wallet = await walletAccount(config);
-        const [balance] = await viewCall(rpc, marketAbi, marketAddress, 'proceeds', [wallet.account]);
-        if (!balance) { withdrawal.textContent = 'No confirmed sale proceeds for this wallet.'; return; }
-        withdrawal.textContent = 'Withdrawing ' + formatEther(balance) + ' NILA.';
-        const hash = await sendWalletTransaction(config, rpc, wallet, {
-          from: wallet.account, to: marketAddress,
-          data: marketAbi.encodeFunctionData('withdraw'), chainId: toQuantity(config.chainId),
-        });
-        withdrawal.replaceChildren('Withdrawal submitted. ', txLink(hash));
-      }));
-    });
+    } catch (error) {
+      notice(section, error.message || 'Could not reach Mantra v4 Market.', true);
+    }
   }
 
   if (route==='market') showMarket();

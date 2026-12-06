@@ -8,6 +8,13 @@ const {
   restoreLegacyPending, serializeLegacyPending, restoreSatyaNfts, serializeSatyaNfts,
   legacyPendingWeiTotal, applyLegacyClaim, applySatyaPublish, applyNftTransfer,
 } = require('./legacy-cutover.cjs');
+const {
+  MARKET_KINDS, DEX_KINDS,
+  restoreNftListings, serializeNftListings,
+  restoreDexTokens, serializeDexTokens,
+  restoreDexPools, serializeDexPools,
+  dexNilaEscrow, applyMarketOperation, applyDexOperation,
+} = require('./market-dex.cjs');
 const { stateCodec, stateCommitment, snapshotFields, satyaRecords } = require('./state-version.cjs');
 const { ACCOUNT, CONTRACT, HASH, MAX_LOCKED, RuleError, canonical, checked, digest, exactKeys,
   requireRule, uint } = require('./format.cjs');
@@ -43,6 +50,9 @@ class Ledger {
     this.validatorEscrow = 0n;
     this.legacyPending = null;
     this.rta = null;
+    this.nftListings = new Map();
+    this.dexTokens = new Map();
+    this.dexPools = new Map();
     this.version = '1';
     this.locked = 0n;
   }
@@ -78,18 +88,23 @@ class Ledger {
       checkInvariants(program, state, value.owner, ledger.balance(key));
       return { owner: value.owner, source: value.source, program, state };
     });
-    if (version === '2' || version === '3') ledger.satyaRecords = satyaRecords(sections.satyaRecords);
-    if (version === '2' || version === '3') ledger.editions = rows(sections.satyaEditions, (key, value) => {
+    if (version === '2' || version === '3' || version === '4') ledger.satyaRecords = satyaRecords(sections.satyaRecords);
+    if (version === '2' || version === '3' || version === '4') ledger.editions = rows(sections.satyaEditions, (key, value) => {
       requireRule(HASH.test(key), 'EDITION_ID');
       return restoreEdition(value);
     });
-    if (version === '3') {
+    if (version === '3' || version === '4') {
       ledger.satyaNfts = restoreSatyaNfts(sections.satyaNfts);
       requireRule(sections.satyaPublisher === null || ACCOUNT.test(sections.satyaPublisher), 'SATYA_PUBLISHER');
       ledger.satyaPublisher = sections.satyaPublisher;
       ledger.validatorEscrow = uint(sections.validatorEscrow, MAX_LOCKED);
       ledger.legacyPending = restoreLegacyPending(sections.legacyPending);
       ledger.rta = restoreRtaState(sections.rta);
+    }
+    if (version === '4') {
+      ledger.nftListings = restoreNftListings(sections.nftListings, ledger.satyaNfts);
+      ledger.dexTokens = restoreDexTokens(sections.dexTokens);
+      ledger.dexPools = restoreDexPools(sections.dexPools, ledger.dexTokens);
     }
     for (const key of ledger.balances.keys()) {
       requireRule(ACCOUNT.test(key) || ledger.contracts.has(key), 'SNAPSHOT_ADDRESS');
@@ -104,6 +119,11 @@ class Ledger {
     requireRule(this.version === '1' && version === '2', 'PROTOCOL_UPGRADE_VERSION');
     this.satyaRecords = satyaRecords(records);
     this.version = version;
+  }
+
+  upgradeToV4() {
+    requireRule(this.version === '3', 'PROTOCOL_UPGRADE_VERSION');
+    this.version = '4';
   }
 
   lock(recipient, value) {
@@ -135,24 +155,32 @@ class Ledger {
     const current = body.operation;
     const sender = body.sender;
     if (current.kind.startsWith('edition-')) {
-      requireRule(this.version === '2' || this.version === '3', 'EDITION_NATIVE_ONLY');
+      requireRule(this.version === '2' || this.version === '3' || this.version === '4', 'EDITION_NATIVE_ONLY');
       return applyEdition(this.editions, this.network, sender, id, current);
     }
     if (current.kind.startsWith('rta-')) {
-      requireRule(this.version === '3', 'RTA_NATIVE_ONLY');
+      requireRule(this.version === '3' || this.version === '4', 'RTA_NATIVE_ONLY');
       return applyRtaOperation(this, sender, current, height, parentHash);
     }
     if (current.kind === 'legacy-claim') {
-      requireRule(this.version === '3', 'CUTOVER_V3_ONLY');
+      requireRule(this.version === '3' || this.version === '4', 'CUTOVER_V3_ONLY');
       return applyLegacyClaim(this, sender, current, height);
     }
     if (current.kind === 'satya-publish') {
-      requireRule(this.version === '3', 'CUTOVER_V3_ONLY');
+      requireRule(this.version === '3' || this.version === '4', 'CUTOVER_V3_ONLY');
       return applySatyaPublish(this, sender, current);
     }
     if (current.kind === 'nft-transfer') {
-      requireRule(this.version === '3', 'CUTOVER_V3_ONLY');
+      requireRule(this.version === '3' || this.version === '4', 'CUTOVER_V3_ONLY');
       return applyNftTransfer(this, sender, current);
+    }
+    if (MARKET_KINDS.has(current.kind)) {
+      requireRule(this.version === '4', 'MARKET_V4_ONLY');
+      return applyMarketOperation(this, sender, current, height);
+    }
+    if (DEX_KINDS.has(current.kind)) {
+      requireRule(this.version === '4', 'DEX_V4_ONLY');
+      return applyDexOperation(this, sender, id, current);
     }
     const scratch = new Map();
     const balance = account => scratch.get(account) ?? this.balance(account);
@@ -203,12 +231,14 @@ class Ledger {
       state: orderedItems(item.state).map(([name, value]) => [name, displayState(value)]),
     }]);
     const locked = this.locked.toString();
-    const escrow = this.version === '3'
-      ? (this.rta ? BigInt(this.rta.postedBonds) : 0n) + this.validatorEscrow + legacyPendingWeiTotal(this.legacyPending)
+    const hasV3 = this.version === '3' || this.version === '4';
+    const escrow = hasV3
+      ? (this.rta ? BigInt(this.rta.postedBonds) : 0n) + this.validatorEscrow + legacyPendingWeiTotal(this.legacyPending) +
+        (this.version === '4' ? dexNilaEscrow(this.dexPools) : 0n)
       : 0n;
     const represented = balances.reduce((sum, [, value]) => sum + BigInt(value), 0n) + escrow;
     if (represented !== this.locked) throw new Error('unbalanced native ledger');
-    const sections = this.version === '3'
+    const sections = hasV3
       ? {
           satyaEditions: orderedItems(this.editions),
           satyaRecords: this.satyaRecords,
@@ -217,6 +247,11 @@ class Ledger {
           validatorEscrow: this.validatorEscrow.toString(),
           legacyPending: serializeLegacyPending(this.legacyPending),
           rta: serializeRtaState(this.rta),
+          ...(this.version === '4' ? {
+            nftListings: serializeNftListings(this.nftListings),
+            dexTokens: serializeDexTokens(this.dexTokens),
+            dexPools: serializeDexPools(this.dexPools),
+          } : {}),
         }
       : { satyaRecords: this.satyaRecords, satyaEditions: orderedItems(this.editions) };
     return stateCommitment(this.version, { network: this.network, locked, balances, nonces, contracts }, sections);

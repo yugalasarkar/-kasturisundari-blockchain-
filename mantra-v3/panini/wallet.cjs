@@ -13,6 +13,7 @@ const { keyName } = require('./language.cjs');
 const { validateEditionOperation } = require('./editions.cjs');
 const { validateRtaOperation } = require('./rta-native.cjs');
 const { validateCutoverOperation } = require('./legacy-cutover.cjs');
+const { MARKET_KINDS, DEX_KINDS, validateMarketDexOperation } = require('./market-dex.cjs');
 
 const UINT64 = (1n << 64n) - 1n;
 const ALG = Object.freeze({ ed25519: 64, 'ml-dsa-65': 3309 });
@@ -87,6 +88,8 @@ function operation(body) {
     validateRtaOperation(op);
   } else if (['legacy-claim','satya-publish','nft-transfer'].includes(op.kind)) {
     validateCutoverOperation(op);
+  } else if (MARKET_KINDS.has(op.kind) || DEX_KINDS.has(op.kind)) {
+    validateMarketDexOperation(op);
   } else {
     throw new RuleError('OPERATION');
   }

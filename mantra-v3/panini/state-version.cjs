@@ -8,6 +8,7 @@ const VERSIONS = new Map([
   ['1', { domain: 'KasturiChain/सूत्र/state/v1', sections: [] }],
   ['2', { domain: 'Mantra/state/v2', sections: ['satyaEditions','satyaRecords'] }],
   ['3', { domain: 'Mantra/state/v3', sections: ['satyaEditions','satyaRecords','satyaNfts','satyaPublisher','validatorEscrow','legacyPending','rta'] }],
+  ['4', { domain: 'Mantra/state/v4', sections: ['satyaEditions','satyaRecords','satyaNfts','satyaPublisher','validatorEscrow','legacyPending','rta','nftListings','dexTokens','dexPools'] }],
 ]);
 
 function stateCodec(version) {

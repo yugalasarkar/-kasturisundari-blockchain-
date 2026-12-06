@@ -190,7 +190,7 @@ async function broadcastOperation(operation, opts = {}) {
   }
 
   for (let i = 0; i < 60; i++) {
-    const r = await apiGet(`/v1/receipts/${body.id}`);
+    const r = await apiGet(`/v1/receipts/${body.id}`).catch(() => null);
     if (r?.status === 'finalized') {
       if (!r.ok) throw new Error(`Transaction failed: ${r.code || 'REJECTED'}`);
       if (!opts.skipRefresh) await refreshChain();
@@ -704,6 +704,38 @@ function renderRtaTab() {
   return [rtaCard, settingsCard];
 }
 
+function describeApprovalOp(op) {
+  if (!op || !op.kind) return ['Action: operation'];
+  if (op.kind === 'nft-list') {
+    return ['Action: List Satya NFT for Sale', `Token ID: #${String(op.tokenId).slice(0, 18)}…`, `Listing Price: ${formatNila(op.price)} NILA`];
+  }
+  if (op.kind === 'nft-cancel') {
+    return ['Action: Cancel Satya NFT Listing', `Token ID: #${String(op.tokenId).slice(0, 18)}…`];
+  }
+  if (op.kind === 'nft-buy') {
+    return ['Action: Buy Satya NFT', `Token ID: #${String(op.tokenId).slice(0, 18)}…`, `Max Price: ${formatNila(op.maxPrice)} NILA`];
+  }
+  if (op.kind === 'dex-token-create') {
+    return ['Action: Create Native Mantra Token', `Symbol: ${op.symbol} (${op.name})`, `Decimals: ${op.decimals}`, `Initial Supply (base units): ${op.initialSupply}`];
+  }
+  if (op.kind === 'dex-token-transfer') {
+    return ['Action: Send DEX Token', `Token: ${String(op.token).slice(0, 16)}…`, `To: ${String(op.to).slice(0, 18)}…`, `Amount (raw): ${op.amount}`];
+  }
+  if (op.kind === 'dex-pool-create') {
+    return ['Action: Create AMM Liquidity Pool', `Pair: ${op.assetA === 'NILA' ? 'NILA' : op.assetA.slice(0, 12) + '…'} / ${op.assetB === 'NILA' ? 'NILA' : op.assetB.slice(0, 12) + '…'}`, `Deposit A: ${op.assetA === 'NILA' ? formatNila(op.amountA) + ' NILA' : op.amountA}`, `Deposit B: ${op.assetB === 'NILA' ? formatNila(op.amountB) + ' NILA' : op.amountB}`];
+  }
+  if (op.kind === 'dex-liquidity-add') {
+    return ['Action: Add AMM Liquidity', `Pool: ${String(op.poolId).slice(0, 16)}…`, `Desired A: ${op.amountADesired}`, `Desired B: ${op.amountBDesired}`];
+  }
+  if (op.kind === 'dex-liquidity-remove') {
+    return ['Action: Remove AMM Liquidity', `Pool: ${String(op.poolId).slice(0, 16)}…`, `LP Shares: ${op.lpAmount}`];
+  }
+  if (op.kind === 'dex-swap') {
+    return ['Action: AMM Swap (0.30% Fee)', `Pool: ${String(op.poolId).slice(0, 16)}…`, `Input Asset: ${op.assetIn === 'NILA' ? 'NILA' : op.assetIn.slice(0, 14) + '…'}`, `Input Amount: ${op.assetIn === 'NILA' ? formatNila(op.amountIn) + ' NILA' : op.amountIn}`, `Min Out: ${op.minAmountOut}`];
+  }
+  return [`Action: ${op.kind}`, `Details: ${JSON.stringify(op).slice(0, 140)}`];
+}
+
 function renderApprovalCard() {
   const req = state.pendingApproval;
   const p = req.params || {};
@@ -715,10 +747,7 @@ function renderApprovalCard() {
     `Metadata SHA-256: ${(p.metadataSha256 || '').slice(0, 22)}…`,
     `Source URI: ${p.sourceUri || ''}`,
     `Mint Cover/Record NFT: ${p.mintNft !== false ? 'Yes' : 'No'}`,
-  ] : [
-    `Action: ${p.operation?.kind || 'operation'}`,
-    `Details: ${JSON.stringify(p.operation || {}).slice(0, 140)}`,
-  ];
+  ] : describeApprovalOp(p.operation);
 
   const finishApproval = async payload => {
     await store.sessionRemove(['pendingApproval']);
@@ -842,6 +871,19 @@ function describeTx(tx) {
   if (tx.kind === 'rta-unbond') return `Unbonded +${amt}`;
   if (tx.kind === 'rta-claim') return `Mining Reward +${amt}`;
   if (tx.kind === 'satya-publish') return `Satya Published${tx.tokenId ? ' + NFT' : ''}`;
+  if (tx.kind === 'nft-list') return `Listed NFT #${(tx.tokenId || '').slice(0, 10)}… @ ${amt}`;
+  if (tx.kind === 'nft-cancel') return `Canceled NFT Listing #${(tx.tokenId || '').slice(0, 10)}…`;
+  if (tx.kind === 'nft-buy') {
+    return tx.sender === me
+      ? `Bought NFT #${(tx.tokenId || '').slice(0, 10)}… -${amt}`
+      : `Sold NFT #${(tx.tokenId || '').slice(0, 10)}… +${amt}`;
+  }
+  if (tx.kind === 'dex-token-create') return `Created Token (${(tx.dexToken || '').slice(0, 10)}…)`;
+  if (tx.kind === 'dex-token-transfer') return `DEX Token Transfer (${(tx.dexToken || '').slice(0, 10)}…)`;
+  if (tx.kind === 'dex-pool-create') return `Created Pool (${(tx.poolId || '').slice(0, 10)}…)`;
+  if (tx.kind === 'dex-liquidity-add') return `Added Pool Liquidity`;
+  if (tx.kind === 'dex-liquidity-remove') return `Removed Pool Liquidity`;
+  if (tx.kind === 'dex-swap') return `AMM DEX Swap`;
   return tx.kind || 'transaction';
 }
 

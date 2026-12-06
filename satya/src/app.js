@@ -553,12 +553,12 @@ async function showDhanaWalletPage() {
     (() => {
       const wrap = document.createElement('div');
       wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;margin:10px 0;';
-      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.0.7)');
-      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.0.7';
+      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.1.0)');
+      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.1.0';
       aChrome.download = 'dhana-wallet-extension.zip';
       aChrome.className = 'btn';
-      const aFf = el('a', 'Download Firefox Add-on (.zip v1.0.7)');
-      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.0.7';
+      const aFf = el('a', 'Download Firefox Add-on (.zip v1.1.0)');
+      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.1.0';
       aFf.download = 'dhana-wallet-firefox.zip';
       aFf.className = 'btn';
       const aPriv = link('Privacy Policy', '/wallet/privacy');
@@ -785,8 +785,8 @@ async function showMantraRegistry() {
       read('/history/recent?limit=15').catch(() => ({ entries: [] })),
       read('/blocks/recent?limit=12').catch(() => ({ blocks: [] })),
     ]);
-    if (status.name !== 'Mantra' || !['2', '3'].includes(status.version) || !Array.isArray(catalog.records)) {
-      throw new Error('The Mantra node has not activated the Satya v2/v3 registry.');
+    if (status.name !== 'Mantra' || !['2', '3', '4'].includes(status.version) || !Array.isArray(catalog.records)) {
+      throw new Error('The Mantra node has not activated the Satya v2/v3/v4 registry.');
     }
     allNfts = Array.isArray(nftData?.nfts) ? nftData.nfts : [];
     rtaState = rtaData?.rta || null;

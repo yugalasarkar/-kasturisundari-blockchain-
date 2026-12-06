@@ -229,6 +229,7 @@ function applySatyaPublish(ledger, sender, op) {
 function applyNftTransfer(ledger, sender, op) {
   const nft = ledger.satyaNfts.get(op.tokenId);
   requireRule(nft && nft.owner === sender, 'NFT_NOT_OWNER');
+  if (ledger.nftListings) ledger.nftListings.delete(op.tokenId);
   ledger.satyaNfts.set(op.tokenId, { ...nft, owner: op.to });
   return { nftTransferred: op.tokenId, to: op.to };
 }
