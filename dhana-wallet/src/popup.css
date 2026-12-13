@@ -155,13 +155,40 @@ input.ltr, textarea.ltr, .mono { unicode-bidi: isolate; direction: ltr; font-fam
 .qr-box { background: #fffdf8; border-radius: 12px; padding: 12px; display: grid; place-items: center; align-self: center; color: var(--bg); }
 .qr-box svg { display: block; width: 148px; height: 148px; }
 
+.vr-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid #355041;
+  border-radius: 11px;
+  background: linear-gradient(90deg, #13211a, #172027);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  text-align: start;
+}
+.vr-strip.clickable { cursor: pointer; }
+.vr-strip.clickable:hover { border-color: var(--accent); }
+.vr-badge { flex: 0 0 auto; padding: 2px 6px; border-radius: 6px; background: #264032; color: var(--accent); font-weight: 700; font-size: 10px; letter-spacing: .04em; }
+.vr-strip-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dbe9df; }
+.vr-strip-more { flex: 0 0 auto; color: var(--accent); font-weight: 650; }
+.vr-card { background: linear-gradient(155deg, #15211c, #15191f); border-color: #355041; }
+.vr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.vr-cell { background: #10151b; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; display: grid; gap: 2px; min-width: 0; }
+.vr-cell span { color: var(--muted); font-size: 10px; }
+.vr-cell strong { font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
+.vr-tx-date { font-size: 11px; color: #b7d7c2; }
+
 @media(min-width: 700px) {
   .web-mode .tabs { grid-template-columns: repeat(5, minmax(100px, max-content)); gap: 13px; }
   .web-mode .tab { font-size: 13px; }
   .web-mode .wallet-grid { grid-template-columns: 1.6fr 1fr; align-items: start; }
   .web-mode .wallet-summary { grid-template-columns: 1fr; }
   .web-mode .balance-card { padding: 25px; min-height: 224px; justify-content: space-between; }
-  .web-mode .activity-card { grid-column: 1 / -1; }
+  .web-mode .vr-card, .web-mode .activity-card { grid-column: 1 / -1; }
+  .web-mode .vr-grid { grid-template-columns: repeat(3, 1fr); }
   .web-mode .settings-grid { grid-template-columns: 1fr 1fr; align-items: start; }
   .web-mode .auth-shell { grid-template-columns: 1fr 1fr; gap: 19px; align-items: stretch; }
   .web-mode .auth-art { min-height: 322px; display: flex; justify-content: center; flex-direction: column; align-items: center; gap: 16px; background: radial-gradient(ellipse at 48% 17%, #385843 0%, #192d23 58%, #131d17 100%); border: 1px solid #3e594a; border-radius: 16px; }

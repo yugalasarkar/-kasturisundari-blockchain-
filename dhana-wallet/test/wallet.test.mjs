@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { Wallet } from 'ethers';
 import { DEFAULT_RPC, generateWallet, encryptKeystore, decryptKeystore, sealTransaction, formatNila } from '../src/crypto.js';
 import { MAINNET, LEGACY_GENESIS, normalizeRpc, assertNetwork, prepareTransfer, restoreProfiles, requestLegacyProof } from '../src/wallet-policy.js';
+import { formatTithiLabel, formatVrStripText, formatVrTxLabel, liveVrSnapshot, vrFromUnixMs } from '../src/vr-calendar.js';
 
 const require = createRequire(import.meta.url);
 const paniniWalletPath = ['../../mantra-v3/panini/wallet.cjs', '../../kasturi-rta/panini/wallet.cjs']
@@ -64,4 +65,31 @@ test('legacy migration asks only for account selection and an EIP-712 signature 
   assert.equal((await requestLegacyProof(provider, pending, status, account('c'))).legacyAddress, legacy.address.toLowerCase());
   assert.deepEqual(methods, ['eth_requestAccounts','eth_chainId','eth_getBlockByNumber','eth_signTypedData_v4']);
   await assert.rejects(requestLegacyProof(provider, pending, { ...status, height: pending.claimCutoffHeight }, account('c')), /window has ended/);
+});
+
+test('computes deterministic Viśākhā Sakhī Saṁvat calendar snapshots and ticks Mathurā VR-MT and Ghaṭī', () => {
+  const base = vrFromUnixMs(Date.UTC(2026, 11, 13, 11, 49, 17));
+  assert.equal(base.vrYear, 5254);
+  assert.match(base.vrMt, /^\d{2}:\d{2}:\d{2}$/);
+  assert.equal(formatTithiLabel(5, 'Shukla'), 'Pañcamī (5)');
+  assert.equal(formatTithiLabel(15, 'Krishna'), 'Amāvāsyā (15)');
+  const snap = {
+    vrYear: 5254,
+    chandraMasa: 'Mārgaśīrṣa',
+    solarMasa: 'Vṛścika',
+    paksha: 'Shukla',
+    tithi: 5,
+    nakshatra: 'Śravaṇa',
+    pada: 2,
+    vara: 'Ravivāra',
+    ritu: 'Hemanta',
+    ghati: '25:46:12',
+    vrMt: '16:59:52',
+    site: 'Mathurā',
+  };
+  const live = liveVrSnapshot(snap, 1000, 11000);
+  assert.equal(live.vrMt, '17:00:02');
+  assert.equal(live.ghati, '25:46:37');
+  assert.match(formatVrStripText(live), /VR 5254 · Mārgaśīrṣa Śukla 5 · Śravaṇa · Ravivāra · 17:00:02 VR-MT/);
+  assert.equal(formatVrTxLabel(snap), 'VR 5254 · Mārgaśīrṣa Śukla 5 · Ghaṭī 25:46:12');
 });

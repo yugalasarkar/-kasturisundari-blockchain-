@@ -537,7 +537,7 @@ async function showDhanaWalletPage() {
   const install = el('div', null, 'box');
   const downloads = el('div', null, 'link-row');
   for (const [title, name] of [['Chrome, Edge and Brave', 'dhana-wallet-extension.zip'], ['Firefox', 'dhana-wallet-firefox.zip']]) {
-    const download = link(title, '/downloads/' + name + '?v=1.2.3');
+    const download = link(title, '/downloads/' + name + '?v=1.3.0');
     download.download = name;
     download.className = 'btn';
     downloads.append(download);

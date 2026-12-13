@@ -7,6 +7,9 @@ import {
 } from './crypto.js';
 import { SOCIAL_DOMAIN, socialMessage } from './social.js';
 import { AUTO_LOCK_MS, MAINNET, assertNetwork, normalizeRpc, prepareTransfer, requestLegacyProof, restoreProfiles } from './wallet-policy.js';
+import {
+  formatPakshaLabel, formatTithiLabel, formatVrStripText, formatVrTxLabel, liveVrSnapshot,
+} from './vr-calendar.js';
 
 const app = document.getElementById('app');
 
@@ -36,6 +39,8 @@ let state = {
   qrSvgText: '',
   qrForAddress: '',
   rta: null,
+  vrCalendar: null,
+  vrFetchedAtMs: 0,
   legacyPending: null,
   pendingApproval: null,
   approvalProgress: '',
@@ -118,6 +123,21 @@ async function loadStorage() {
     render();
     await refreshChain();
   } else await sessionRemove([SESSION_KEY]);
+  void refreshVrCalendar();
+}
+
+async function refreshVrCalendar() {
+  try {
+    const vr = await apiGet('/v1/vr/now');
+    if (vr && vr.vrYear != null) {
+      state.vrCalendar = vr;
+      state.vrFetchedAtMs = Date.now();
+      updateLiveVrClocks();
+      if (!document.activeElement || document.activeElement === document.body) {
+        if (!state.busy && !state.panel && state.tab === 'wallet') render();
+      }
+    }
+  } catch {}
 }
 
 async function apiGet(path) {
@@ -218,14 +238,19 @@ async function refreshChain({ poll = false } = {}) {
   try {
     const prevHeight = state.nodeStatus?.height;
     const prevBal = state.account?.balance;
-    const [st, acc, nftRes, histRes, rtaRes, pendRes] = await Promise.all([
+    const [st, acc, nftRes, histRes, rtaRes, pendRes, vrRes] = await Promise.all([
       apiGet('/v1/status'),
       apiGet(`/v1/account?address=${encodeURIComponent(addr)}`),
       apiGet('/v1/nfts').catch(() => ({ nfts: [] })),
       apiGet(`/v1/history?address=${encodeURIComponent(addr)}&limit=50`).catch(() => ({ entries: [] })),
       apiGet('/v1/rta').catch(() => ({ rta: null })),
       apiGet('/v1/legacy-pending').catch(() => ({ legacyPending: null })),
+      apiGet('/v1/vr/now').catch(() => null),
     ]);
+    if (vrRes && vrRes.vrYear != null) {
+      state.vrCalendar = vrRes;
+      state.vrFetchedAtMs = Date.now();
+    }
     if (state.wallet?.address !== addr) return;
     assertNetwork(st, state.rpcUrl, state.customPin);
     state.connectionError = null;
@@ -352,6 +377,101 @@ function shortAddress(address) {
 
 function action(label, onClick, extra = {}) {
   return h('button', { type: 'button', className: 'btn btn-sec', onClick, ...extra }, label);
+}
+
+function getLiveVr() {
+  return liveVrSnapshot(state.vrCalendar, state.vrFetchedAtMs);
+}
+
+function updateLiveVrClocks() {
+  const live = getLiveVr();
+  for (const el of document.querySelectorAll('[data-vr-field]')) {
+    const key = el.getAttribute('data-vr-field');
+    if (key === 'strip') el.textContent = formatVrStripText(live);
+    else if (key === 'mt') el.textContent = live.vrMt + ' VR-MT';
+    else if (key === 'ghati') el.textContent = live.ghati || '—';
+  }
+}
+
+function renderVrStrip() {
+  const live = getLiveVr();
+  const canOpenPanel = Boolean(state.wallet && !state.pendingApproval);
+  const cls = 'vr-strip' + (canOpenPanel ? ' clickable' : '');
+  const attrs = { className: cls };
+  if (canOpenPanel) {
+    attrs.type = 'button';
+    attrs.onClick = () => { state.panel = 'vr'; render(); };
+    return h('button', attrs,
+      h('span', { className: 'vr-badge' }, 'VR'),
+      h('span', { className: 'vr-strip-text', 'data-vr-field': 'strip' }, formatVrStripText(live)),
+      h('span', { className: 'vr-strip-more' }, 'Pañcāṅga →')
+    );
+  }
+  return h('div', attrs,
+    h('span', { className: 'vr-badge' }, 'VR'),
+    h('span', { className: 'vr-strip-text', 'data-vr-field': 'strip' }, formatVrStripText(live))
+  );
+}
+
+function renderVrOverviewCard() {
+  const live = getLiveVr();
+  const paksha = formatPakshaLabel(live.paksha);
+  const tithiText = live.tithi != null ? `${paksha} ${formatTithiLabel(live.tithi, live.paksha)}` : 'Syncing node…';
+  return h('section', { className: 'card vr-card' },
+    h('div', { className: 'section-head' },
+      h('div', {},
+        h('p', { className: 'eyebrow' }, 'Viśākhā Sakhī Saṁvat · Radhe Radhe'),
+        h('h2', {}, `VR ${live.vrYear}${live.vrDay ? ` · Day ${live.vrDay}` : ''}`)
+      ),
+      action('Full Pañcāṅga', () => { state.panel = 'vr'; render(); }, { className: 'btn btn-quiet' })
+    ),
+    h('div', { className: 'vr-grid' },
+      h('div', { className: 'vr-cell' }, h('span', {}, 'Chandra Māsa'), h('strong', {}, live.chandraMasa || '—')),
+      h('div', { className: 'vr-cell' }, h('span', {}, 'Tithi'), h('strong', {}, tithiText)),
+      h('div', { className: 'vr-cell' }, h('span', {}, 'Nakṣatra'), h('strong', {}, live.nakshatra ? `${live.nakshatra}${live.pada ? ` (P${live.pada})` : ''}` : '—')),
+      h('div', { className: 'vr-cell' }, h('span', {}, 'Vāra · Ṛtu'), h('strong', {}, live.vara ? `${live.vara}${live.ritu ? ` · ${live.ritu}` : ''}` : '—')),
+      h('div', { className: 'vr-cell' }, h('span', {}, 'Ghaṭī'), h('strong', { className: 'mono', 'data-vr-field': 'ghati' }, live.ghati || '—')),
+      h('div', { className: 'vr-cell' }, h('span', {}, 'Mathurā Time'), h('strong', { className: 'mono', 'data-vr-field': 'mt' }, live.vrMt + ' VR-MT'))
+    )
+  );
+}
+
+function renderVrPanel() {
+  const live = getLiveVr();
+  const paksha = formatPakshaLabel(live.paksha);
+  const rows = [
+    ['Samvat Year', `VR ${live.vrYear}${live.vrDay ? ` (Day ${live.vrDay})` : ''}`],
+    ['Mathurā Time', live.vrMt + ' VR-MT', 'mt'],
+    ['Ghaṭī : Pala : Vipala', live.ghati || '—', 'ghati'],
+    ['Chandra Māsa', live.chandraMasa || '—'],
+    ['Saura Māsa', live.solarMasa || '—'],
+    ['Pakṣa & Tithi', live.tithi != null ? `${paksha} · ${formatTithiLabel(live.tithi, live.paksha)}` : '—'],
+    ['Nakṣatra & Pāda', live.nakshatra ? `${live.nakshatra} · Pāda ${live.pada ?? '—'}` : '—'],
+    ['Vāra (Weekday)', live.vara || '—'],
+    ['Ṛtu (Season)', live.ritu || '—'],
+    ['Reference Site', live.site || 'Mathurā'],
+    ['Terrestrial Time (TT)', live.ttDay ? `JD ${live.ttDay} · ${live.ttNs} ns` : '—'],
+    ['Ephemeris Proof SHA-256', live.proofSha256 || '—'],
+  ];
+  return h('section', { className: 'card overlay-card' },
+    h('div', { className: 'section-head' },
+      h('div', {},
+        h('p', { className: 'eyebrow' }, 'Viśākhā Sakhī Saṁvat · Kāla'),
+        h('h2', {}, 'Sacred Vedic Calendar & Pañcāṅga')
+      ),
+      action('Close', () => { state.panel = null; render(); }, { className: 'btn btn-quiet' })
+    ),
+    h('dl', { className: 'review-list' }, ...rows.map(([label, value, field]) => {
+      const ddAttrs = field === 'proofSha256' || label.includes('SHA') || label.includes('TT')
+        ? { className: 'mono' }
+        : field ? { className: 'mono', 'data-vr-field': field } : {};
+      return h('div', { className: 'review-row' }, h('dt', {}, label), h('dd', ddAttrs, value));
+    })),
+    h('div', { className: 'row' },
+      action('Refresh telemetry', async () => { await refreshVrCalendar(); render(); }, { className: 'btn btn-sec' }),
+      h('a', { className: 'btn', href: 'https://vr.yugala.org/', target: '_blank', rel: 'noopener noreferrer' }, 'Open vr.yugala.org')
+    )
+  );
 }
 
 function renderHeader() {
@@ -582,7 +702,7 @@ function renderWalletTab() {
     h('section', { className: 'card summary-card' },
       h('span', { className: 'eyebrow' }, 'Network'), h('strong', {}, state.nodeStatus ? 'Block ' + state.nodeStatus.height : 'Awaiting node'),
       action('Refresh balance', async () => { await refreshChain(); render(); }, { className: 'btn btn-quiet' })));
-  return [h('div', { className: 'wallet-grid' }, hero, summary, activity)];
+  return [h('div', { className: 'wallet-grid' }, hero, summary, renderVrOverviewCard(), activity)];
 }
 
 function renderTransfer() {
@@ -767,8 +887,11 @@ function renderClaimTab() {
 
 function renderRtaTab() {
   const rta = state.rta;
+  const live = getLiveVr();
   const rtaCard = h('div', { className: 'card' },
     h('strong', {}, 'Native Proof of Ṛta Mining'),
+    h('div', { className: 'item' },
+      `Cosmic Time: VR ${live.vrYear}${live.ritu ? ` · ${live.ritu} Ṛtu` : ''}${live.solarMasa ? ` (${live.solarMasa} Saura)` : ''}`),
     rta ? h('div', { className: 'list' },
       h('div', { className: 'item' }, `Current Epoch: #${rta.anchor.epoch}`),
       h('div', { className: 'item' }, `Successful Epochs: ${rta.successfulEpochs} · Paid: ${formatNila(rta.minedPaid)} NILA`),
@@ -1119,7 +1242,8 @@ function renderActivity(entries) {
     return h('li', { className: 'activity-row' },
       h('div', { className: 'activity-icon' + (outgoing ? ' outgoing' : ''), 'aria-hidden': 'true' }, outgoing ? '↗' : '↙'),
       h('div', { className: 'activity-main' }, h('strong', {}, describeTx(tx)),
-        h('span', { className: 'muted mono' }, shortAddress(tx.id))),
+        h('span', { className: 'muted mono' }, shortAddress(tx.id)),
+        formatVrTxLabel(tx.vrCalendar) && h('span', { className: 'muted vr-tx-date' }, formatVrTxLabel(tx.vrCalendar))),
       h('span', { className: 'tx-status' + (tx.pending ? ' pending' : tx.ok ? ' complete' : ' failed') },
         tx.pending ? 'Submitted' : tx.ok ? 'Finalized' : 'Failed'),
       action('Copy ID', async () => { await navigator.clipboard.writeText(tx.id); setNotice('ok', 'Transaction ID copied.'); },
@@ -1151,7 +1275,7 @@ function renderHistoryTab() {
 
 function render() {
   app.replaceChildren();
-  const wrap = h('div', { className: 'wrap' }, renderHeader());
+  const wrap = h('div', { className: 'wrap' }, renderHeader(), renderVrStrip());
   if (state.notice) wrap.append(h('div', { className: `status ${state.notice.type}`, role: 'status' }, state.notice.text));
   if (state.wallet && state.connectionError) wrap.append(h('div', { className: 'status err', role: 'status' },
     'Node check failed. ' + state.connectionError));
@@ -1166,7 +1290,7 @@ function render() {
       { className: 'tab' + (state.tab === id ? ' active' : ''), 'aria-current': state.tab === id ? 'page' : null })));
     wrap.append(nav);
     const view = state.panel === 'send' ? [renderTransfer()] : state.panel === 'review' ? [renderReview()] :
-      state.panel === 'receive' ? [renderReceive()] : state.panel === 'contacts' ? [
+      state.panel === 'receive' ? [renderReceive()] : state.panel === 'vr' ? [renderVrPanel()] : state.panel === 'contacts' ? [
         h('div', { className: 'section-head' }, h('h2', {}, 'Contacts'), action('Done', () => { state.panel = null; render(); })),
         renderContactsCard()
       ] : state.tab === 'wallet' ? renderWalletTab() : state.tab === 'history' ? renderHistoryTab() : state.tab === 'nfts' ? renderNftsTab() :
@@ -1177,6 +1301,9 @@ function render() {
 }
 
 loadStorage().then(render).catch(error => setNotice('err', error.message));
+setInterval(() => {
+  updateLiveVrClocks();
+}, 1000);
 setInterval(() => {
   if (!state.wallet) return;
   if (!state.busy && state.expiresAt <= Date.now()) { void lockWallet(); return; }
