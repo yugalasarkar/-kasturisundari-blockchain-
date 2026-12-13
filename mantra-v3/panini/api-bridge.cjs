@@ -6,6 +6,7 @@ const { mkdirSync, readFileSync } = require('node:fs');
 const { dirname } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { ACCOUNT, HASH, digest } = require('./format.cjs');
+const { vrSnapshotCached } = require('./vr-time.cjs');
 
 const SIGNING_DOMAIN = 'KasturiChain/सूत्र/transaction/v1';
 const BLOCK_DOMAIN = 'KasturiChain/सूत्र/native-block/v1';
@@ -47,7 +48,8 @@ db.exec(`
     edition_id TEXT,
     ok INTEGER NOT NULL,
     code TEXT,
-    raw_json TEXT NOT NULL
+    raw_json TEXT NOT NULL,
+    vr_json TEXT
   );
   CREATE TABLE IF NOT EXISTS tx_accounts (
     address TEXT NOT NULL,
@@ -64,25 +66,28 @@ db.exec(`
     receipt_root TEXT NOT NULL,
     tx_root TEXT NOT NULL,
     tx_count INTEGER NOT NULL,
-    tx_ids_json TEXT NOT NULL
+    tx_ids_json TEXT NOT NULL,
+    vr_json TEXT
   );
   CREATE INDEX IF NOT EXISTS idx_txs_order ON txs(height DESC, tx_idx DESC);
   CREATE INDEX IF NOT EXISTS idx_tx_accounts_order ON tx_accounts(address, height DESC, tx_idx DESC);
 `);
+try { db.exec('ALTER TABLE txs ADD COLUMN vr_json TEXT'); } catch {}
+try { db.exec('ALTER TABLE blocks ADD COLUMN vr_json TEXT'); } catch {}
 
 const stmts = {
   getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
   setMeta: db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'),
   upsertTx: db.prepare(`
-    INSERT INTO txs(id, height, tx_idx, kind, sender, to_addr, amount, token_id, nfts, legacy_address, edition_id, ok, code, raw_json)
-    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET height = excluded.height, tx_idx = excluded.tx_idx, ok = excluded.ok, code = excluded.code, raw_json = excluded.raw_json
+    INSERT INTO txs(id, height, tx_idx, kind, sender, to_addr, amount, token_id, nfts, legacy_address, edition_id, ok, code, raw_json, vr_json)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET height = excluded.height, tx_idx = excluded.tx_idx, ok = excluded.ok, code = excluded.code, raw_json = excluded.raw_json, vr_json = COALESCE(excluded.vr_json, txs.vr_json)
   `),
   linkAcc: db.prepare('INSERT OR IGNORE INTO tx_accounts(address, height, tx_idx, id) VALUES(?, ?, ?, ?)'),
   upsertBlock: db.prepare(`
-    INSERT INTO blocks(height, hash, parent, root, receipt_root, tx_root, tx_count, tx_ids_json)
-    VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(height) DO UPDATE SET hash = excluded.hash, tx_count = excluded.tx_count, tx_ids_json = excluded.tx_ids_json
+    INSERT INTO blocks(height, hash, parent, root, receipt_root, tx_root, tx_count, tx_ids_json, vr_json)
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(height) DO UPDATE SET hash = excluded.hash, tx_count = excluded.tx_count, tx_ids_json = excluded.tx_ids_json, vr_json = COALESCE(excluded.vr_json, blocks.vr_json)
   `),
   pruneEmptyBlocks: db.prepare('DELETE FROM blocks WHERE tx_count = 0 AND height < ?'),
   txsByAddr: db.prepare(`
@@ -102,6 +107,11 @@ const stmts = {
 const savedHeight = stmts.getMeta.get('last_indexed_height')?.value;
 let lastIndexedHeight = savedHeight ? BigInt(savedHeight) : CUTOVER_ANCHOR_HEIGHT;
 let activeSync = null;
+let indexError = null;
+let lastHead = null;
+let lastHeadAdvance = null;
+let peerProbe;
+let probeExpiry = 0;
 
 const agent = new Agent({
   cert: readFileSync(cert),
@@ -131,8 +141,37 @@ function upstreamRequest(baseUrl, path, { method = 'GET', headers = {}, body = n
 }
 
 async function upstreamJson(baseUrl, path) {
-  const res = await upstreamRequest(baseUrl, path);
-  return { status: res.status, body: JSON.parse(res.body.toString('utf8')) };
+  const sources = baseUrl === observerUpstream ? [baseUrl, ...validatorUpstreams] : [baseUrl];
+  let failure;
+  for (const source of sources) {
+    try {
+      const res = await upstreamRequest(source, path, { timeoutMs: 3200 });
+      if (res.status < 500) return { status: res.status, body: JSON.parse(res.body.toString('utf8')) };
+      failure = new Error('UPSTREAM_' + res.status);
+    } catch (error) { failure = error; }
+  }
+  throw failure;
+}
+
+function peerHealth() {
+  if (peerProbe && Date.now() < probeExpiry) return peerProbe;
+  probeExpiry = Date.now() + 3500;
+  async function inspect(endpoint) {
+    try {
+      const response = await upstreamRequest(endpoint, '/v1/status', { timeoutMs: 2000 });
+      const item = JSON.parse(response.body.toString('utf8'));
+      if (response.status !== 200 || !/^[0-9]{1,20}$/.test(item.height) ||
+        !/^0x[0-9a-f]{64}$/.test(item.hash)) return null;
+      return { role: item.role, version: item.version, height: item.height, hash: item.hash,
+        round: item.round ?? null, syncError: item.syncError ?? null };
+    } catch { return null; }
+  }
+  peerProbe = Promise.all([inspect(observerUpstream), ...validatorUpstreams.map(inspect)]).then(([observer, ...validators]) => {
+    if (observer && lastHead !== null && BigInt(observer.height) > BigInt(lastHead)) lastHeadAdvance = Date.now();
+    if (observer) lastHead = observer.height;
+    return { observer, validators };
+  });
+  return peerProbe;
 }
 
 function normalizeEntry(id, height, body, receipt) {
@@ -176,12 +215,13 @@ async function syncHistory() {
       while (true) {
         const res = await upstreamJson(observerUpstream, `/v1/blocks?after=${lastIndexedHeight}&limit=8`);
         if (res.status !== 200) throw new Error(`OBSERVER_BLOCKS_${res.status}`);
-        if (!Array.isArray(res.body) || res.body.length === 0) break;
+        if (!Array.isArray(res.body)) throw new Error('OBSERVER_BLOCKS_FORMAT');
+        if (res.body.length === 0) break;
 
         const batch = [];
-        for (const item of res.body) {
+        for (const [index, item] of res.body.entries()) {
           const blk = item?.block;
-          if (!blk?.header) continue;
+          if (blk?.header?.height !== String(lastIndexedHeight + BigInt(index + 1))) throw new Error('OBSERVER_HISTORY_GAP');
           const decoded = decodeBlockTransactions(blk);
           const receipts = new Map();
           for (const tx of decoded) {
@@ -194,6 +234,8 @@ async function syncHistory() {
         let maxH = lastIndexedHeight;
         db.exec('BEGIN');
         try {
+          const blockVr = vrSnapshotCached(Date.now(), 1);
+          const blockVrJson = JSON.stringify(blockVr);
           for (const { blk, decoded, receipts } of batch) {
             const hNum = Number(blk.header.height);
             const hBig = BigInt(blk.header.height);
@@ -201,13 +243,16 @@ async function syncHistory() {
             const txIds = [];
             for (const tx of decoded) {
               const receipt = receipts.get(tx.id);
-              const entry = normalizeEntry(tx.id, blk.header.height, tx.body, receipt);
+              const entry = {
+                ...normalizeEntry(tx.id, blk.header.height, tx.body, receipt),
+                vrCalendar: blockVr,
+              };
               const rawJson = JSON.stringify(entry);
               txIds.push(tx.id);
               stmts.upsertTx.run(
                 entry.id, hNum, tx.idx, entry.kind, entry.sender,
                 entry.to, entry.amount, entry.tokenId, entry.nfts,
-                entry.legacyAddress, entry.editionId, entry.ok ? 1 : 0, entry.code, rawJson
+                entry.legacyAddress, entry.editionId, entry.ok ? 1 : 0, entry.code, rawJson, blockVrJson
               );
               if (ACCOUNT.test(entry.sender)) stmts.linkAcc.run(entry.sender, hNum, tx.idx, entry.id);
               if (entry.to && entry.to !== entry.sender && ACCOUNT.test(entry.to)) {
@@ -216,7 +261,7 @@ async function syncHistory() {
             }
             stmts.upsertBlock.run(
               hNum, hash, blk.header.parent, blk.header.root,
-              blk.header.receiptRoot, blk.header.transactionRoot, decoded.length, JSON.stringify(txIds)
+              blk.header.receiptRoot, blk.header.transactionRoot, decoded.length, JSON.stringify(txIds), blockVrJson
             );
             if (hBig > maxH) maxH = hBig;
           }
@@ -230,6 +275,10 @@ async function syncHistory() {
           throw err;
         }
       }
+      indexError = null;
+    } catch (error) {
+      indexError = error.message?.startsWith('OBSERVER_') ? error.message : 'INDEX_SYNC_FAILED';
+      throw error;
     } finally {
       activeSync = null;
     }
@@ -264,6 +313,10 @@ function readBoundedBody(req, maxBytes) {
 }
 
 function formatBlockRow(row) {
+  let vrCalendar = null;
+  if (row.vr_json) {
+    try { vrCalendar = JSON.parse(row.vr_json); } catch {}
+  }
   return {
     height: String(row.height),
     hash: row.hash,
@@ -273,6 +326,7 @@ function formatBlockRow(row) {
     transactionRoot: row.tx_root,
     txCount: row.tx_count,
     txIds: JSON.parse(row.tx_ids_json),
+    vrCalendar,
   };
 }
 
@@ -283,10 +337,41 @@ const server = createServer(async (req, res) => {
   }
   const parsed = new URL(req.url, 'http://127.0.0.1');
 
+  if (req.method === 'GET' && parsed.pathname === '/v1/vr/now') {
+    const siteParam = Number(parsed.searchParams.get('site') ?? 1);
+    const siteIdx = Number.isInteger(siteParam) && siteParam >= 0 && siteParam <= 6 ? siteParam : 1;
+    return sendJson(res, 200, vrSnapshotCached(Date.now(), siteIdx));
+  }
+
+  if (req.method === 'GET' && parsed.pathname === '/v1/rta') {
+    try {
+      const rtaRes = await upstreamJson(observerUpstream, '/v1/rta');
+      if (rtaRes.status !== 200) return sendJson(res, rtaRes.status, rtaRes.body);
+      const vrSeason = vrSnapshotCached(Date.now(), 1);
+      const ayana = ['Makara', 'Kumbha', 'Mīna', 'Meṣa', 'Vṛṣabha', 'Mithuna'].includes(vrSeason.solarMasa)
+        ? 'Uttarāyaṇa'
+        : 'Dakṣiṇāyana';
+      return sendJson(res, 200, { ...rtaRes.body, vrSeason: { ...vrSeason, ayana } });
+    } catch (err) {
+      return sendJson(res, 502, { error: 'RTA_LOOKUP_ERROR', message: err.message });
+    }
+  }
+
   if (req.method === 'GET' && parsed.pathname === '/v1/peers') {
+    const { observer, validators } = await peerHealth();
+    const activeHead = observer ?? validators.find(peer => peer && !peer.syncError);
+    const lag = activeHead ? BigInt(activeHead.height) - lastIndexedHeight : null;
     return sendJson(res, 200, {
-      observer: 'connected',
+      observer: observer ? 'connected' : 'unreachable',
       validatorPeers: validatorUpstreams.length,
+      reachableValidators: validators.filter(Boolean).length,
+      healthyValidators: validators.filter(peer => peer?.role === 'validator' && !peer.syncError).length,
+      validators,
+      observerHead: observer,
+      readHead: activeHead ?? null,
+      indexedLag: lag?.toString() ?? null,
+      indexError: indexError ?? (lag > 0n && (!lastHeadAdvance || Date.now() - lastHeadAdvance > 15_000) ? 'INDEX_BEHIND_HEAD' : null),
+      lastObservedAdvanceAt: lastHeadAdvance ? new Date(lastHeadAdvance).toISOString() : null,
       broadcastMode: validatorUpstreams.length > 1 ? 'multi-peer-fanout' : 'single-validator',
       persistentHistory: isPersistent,
       syncedHeight: lastIndexedHeight.toString(),
@@ -413,18 +498,30 @@ const server = createServer(async (req, res) => {
     }
   }
 
-  const target = new URL(req.url, observerUpstream);
-  const proxy = httpsRequest(target, { method: req.method, agent }, up => {
-    const outHeaders = { ...up.headers };
-    delete outHeaders['access-control-allow-origin'];
-    res.writeHead(up.statusCode, outHeaders);
-    up.pipe(res);
-  });
-  proxy.on('error', err => {
-    if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: 'UPSTREAM_ERROR', message: err.message }));
-  });
-  proxy.end();
+  if (req.method !== 'GET' || !parsed.pathname.startsWith('/v1/')) {
+    return sendJson(res, 404, { error: 'NOT_FOUND' });
+  }
+  const sources = [observerUpstream, ...validatorUpstreams];
+  function relay(index) {
+    if (res.destroyed || res.headersSent) return;
+    if (index >= sources.length) return sendJson(res, 502, { error: 'UPSTREAM_UNAVAILABLE' });
+    const target = new URL(parsed.pathname + parsed.search, sources[index]);
+    const proxy = httpsRequest(target, { method: req.method, agent }, up => {
+      if (up.statusCode >= 500) {
+        up.resume();
+        return relay(index + 1);
+      }
+      const outHeaders = { ...up.headers, 'x-mantra-read-peer': index === 0 ? 'observer' : 'validator' };
+      delete outHeaders['access-control-allow-origin'];
+      res.writeHead(up.statusCode, outHeaders);
+      up.on('error', () => res.destroy());
+      up.pipe(res);
+    });
+    proxy.setTimeout(4000, () => proxy.destroy(new Error('UPSTREAM_TIMEOUT')));
+    proxy.on('error', () => res.headersSent ? res.destroy() : relay(index + 1));
+    proxy.end();
+  }
+  relay(0);
 });
 
 const shutdown = () => {

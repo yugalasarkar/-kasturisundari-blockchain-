@@ -1,5 +1,6 @@
 import QRCode from 'qrcode';
 import {Interface} from 'ethers';
+import {formatVrTimestamp} from './vrTime.js';
 import {addOrSwitch, client, isAddress, isHash, same, toQuantity} from './chain.js';
 import './commerce.css';
 
@@ -163,7 +164,7 @@ export function commerceRoute(route, ctx, value) {
     const terms=el('details',null,'commerce-terms');
     terms.append(el('summary',t.terms));
     details(terms, [[t.network,labelNetwork(invoice.network)],[t.recipient,invoice.recipient],
-      [t.expiresAt,new Date(invoice.expiresAt*1000).toLocaleString(language)],[t.invoiceId,invoice.id]]);
+      [t.expiresAt,formatVrTimestamp(invoice.expiresAt)],[t.invoiceId,invoice.id]]);
     section.append(controls,receipt,terms);
     let awaiting=false;
     let timer;
@@ -323,7 +324,7 @@ export function commerceRoute(route, ctx, value) {
         section.replaceChildren();
         for(const [network, value] of Object.entries(state)) {
           const status=value.state==='operational' && Date.now()/1000-value.time<90 ? 'Operational' : 'Unavailable';
-          details(section,[[labelNetwork(network),status],['Latest verified block',value.block],['Last checked',new Date(value.time*1000).toLocaleString()]]);
+          details(section,[[labelNetwork(network),status],['Latest verified block',value.block],['Last checked',formatVrTimestamp(value.time)]]);
         }
       } catch(error) { section.replaceChildren(el('p',error.message,'notice warning')); }
     };

@@ -7,6 +7,7 @@ const { base64, canonical, digest, exactKeys, HASH, MAX_ENVELOPE_BYTES, requireR
 const { activationUpgrades } = require('./state-version.cjs');
 const { importedId, restoreEdition } = require('./editions.cjs');
 const { verifyRoundCommit } = require('./votes.cjs');
+const { checkRelease } = require('./upgrade-release.cjs');
 
 const MAX_HEIGHT = (1n << 64n) - 1n;
 const MAX_COMMANDS = 16;
@@ -112,7 +113,7 @@ function commands(input) {
 }
 
 class NativeChain {
-  constructor({ checkpoint, mainnetCutover, state, certificate, upgrades, consensus }, trustedKeyPairs, seed = new Map()) {
+  constructor({ checkpoint, mainnetCutover, state, certificate, upgrades, consensus }, trustedKeyPairs, seed = new Map(), release) {
     this.policy = makePolicy(trustedKeyPairs);
     if (mainnetCutover) {
       this.plan = Object.freeze(mainnetActivationPlan(mainnetCutover, this.policy, consensus));
@@ -125,6 +126,7 @@ class NativeChain {
       this.parent = this.plan.parent;
       this.emptyRoot = null;
       this.emptyVersion = null;
+      this.setRelease(release);
       return;
     }
     this.plan = Object.freeze(activationPlan(checkpoint, this.policy, upgrades, consensus));
@@ -138,14 +140,28 @@ class NativeChain {
     this.parent = this.plan.parent;
     this.emptyRoot = null;
     this.emptyVersion = null;
+    this.setRelease(release);
+  }
+
+  setRelease(release) {
+    if (!release) return;
+    requireRule(this.plan.consensus === 'bft-v1', 'RELEASE_POLICY');
+    const checked = checkRelease(release, this.plan.network, this.height);
+    verifyCertificate(release.certificate, this.policy, 'PROTOCOL_RELEASE', checked.id);
+    if (BigInt(checked.anchorHeight) === this.height) {
+      requireRule(checked.anchorHash === this.parent, 'RELEASE_ANCHOR');
+    }
+    requireRule(!this.release || this.release.id === checked.id, 'RELEASE_ALREADY_SET');
+    this.release = checked;
   }
 
   emptyStepMeta(height) {
     const hasUpgrade = this.plan.upgrades?.some(item => item.height === height.toString()) ||
-      (this.ledger.version === '3' && this.plan.network === MAINNET_NETWORK && height === MAINNET_V4_HEIGHT);
+      (this.ledger.version === '3' && this.plan.network === MAINNET_NETWORK && height === MAINNET_V4_HEIGHT) ||
+      this.release?.height === height.toString();
     if (hasUpgrade) return null;
     if (this.emptyRoot === null || this.emptyVersion !== this.ledger.version) {
-      this.emptyRoot = this.ledger.commitment().root;
+      this.emptyRoot = this.ledger.commitment(true).root;
       this.emptyVersion = this.ledger.version;
     }
     return {
@@ -159,6 +175,11 @@ class NativeChain {
     };
   }
 
+  restoreLedger() {
+    const current = this.ledger.commitment();
+    return Ledger.restore(current.state, current.root);
+  }
+
   preview(input) {
     const transactions = commands(input);
     requireRule(this.height < MAX_HEIGHT, 'BLOCK_HEIGHT');
@@ -167,8 +188,7 @@ class NativeChain {
       const fast = this.emptyStepMeta(height);
       if (fast) return { ...fast, candidate: this.ledger };
     }
-    const current = this.ledger.commitment();
-    const candidate = Ledger.restore(current.state, current.root);
+    const candidate = this.ledger.version === '5' ? this.ledger.forkV5() : this.restoreLedger();
     const upgrade = this.plan.upgrades?.find(item => item.height === height.toString());
     if (upgrade) {
       candidate.upgrade(upgrade);
@@ -181,12 +201,15 @@ class NativeChain {
     if (candidate.version === '3' && this.plan.network === MAINNET_NETWORK && height === MAINNET_V4_HEIGHT) {
       candidate.upgradeToV4();
     }
+    const activation = this.release?.height === height.toString() ? this.release.id : null;
+    if (activation) candidate.upgradeToV5();
     const receipts = transactions.map(transaction => candidate.submit(transaction, height, this.parent));
-    const root = candidate.commitment().root;
+    const root = candidate.commitment(true).root;
     const header = {
       version: candidate.version, network: this.plan.network, height: height.toString(), parent: this.parent, root,
       transactionRoot: digest('KasturiChain/सूत्र/transactions/v1', input),
       receiptRoot: digest('KasturiChain/सूत्र/receipts/v1', receipts),
+      ...(activation ? { release: activation } : {}),
     };
     return { header, receipts, candidate };
   }
@@ -196,13 +219,24 @@ class NativeChain {
     return { header, transactions: [...transactions] };
   }
 
+  verifyHeader(header, certificate) {
+    requireRule(header?.network === this.plan.network, 'BLOCK_NETWORK');
+    const id = blockId(header);
+    if (this.plan.consensus === 'bft-v1') verifyRoundCommit(this.policy, header, id, certificate);
+    else verifyCertificate(certificate, this.policy, 'BLOCK', id);
+    return id;
+  }
+
   append(block, certificate) {
     exactKeys(block, ['header', 'transactions']);
-    exactKeys(block.header, ['version', 'network', 'height', 'parent', 'root', 'transactionRoot', 'receiptRoot']);
+    const fields = ['version', 'network', 'height', 'parent', 'root', 'transactionRoot', 'receiptRoot'];
+    if (Object.hasOwn(block.header || {}, 'release')) fields.push('release');
+    exactKeys(block.header, fields);
     for (const value of Object.values(block.header)) requireRule(typeof value === 'string' && value.length <= 66, 'BLOCK_HEADER');
-    const id = blockId(block.header);
-    if (this.plan.consensus === 'bft-v1') verifyRoundCommit(this.policy, block.header, id, certificate);
-    else verifyCertificate(certificate, this.policy, 'BLOCK', id);
+    const id = this.verifyHeader(block.header, certificate);
+    if (this.release?.anchorHeight === block.header.height) {
+      requireRule('0x' + id === this.release.anchorHash, 'RELEASE_ANCHOR');
+    }
     const { header, receipts, candidate } = this.preview(block.transactions);
     requireRule(canonical(header) === canonical(block.header), 'BLOCK_DIVERGENCE');
     this.height = BigInt(header.height);
@@ -216,11 +250,11 @@ class NativeChain {
   }
 }
 
-function openJournal(journal, trustedKeyPairs) {
+function openJournal(journal, trustedKeyPairs, release) {
   exactKeys(journal, ['activation', 'blocks']);
   validateActivation(journal.activation);
   requireRule(Array.isArray(journal.blocks) && journal.blocks.length <= 1000, 'JOURNAL_SIZE');
-  const chain = new NativeChain(journal.activation, trustedKeyPairs);
+  const chain = new NativeChain(journal.activation, trustedKeyPairs, new Map(), release);
   let last;
   for (const committed of journal.blocks) {
     exactKeys(committed, ['block', 'certificate']);
@@ -240,8 +274,8 @@ function validateActivation(activation) {
   exactKeys(activation, keys);
 }
 
-function verifyJournal(journal, trustedKeyPairs) {
-  const { chain, last } = openJournal(journal, trustedKeyPairs);
+function verifyJournal(journal, trustedKeyPairs, release) {
+  const { chain, last } = openJournal(journal, trustedKeyPairs, release);
   const { state, root } = chain.ledger.commitment();
   return { activation: chain.plan, height: chain.height.toString(), hash: chain.parent, root, state, last: last ?? null };
 }

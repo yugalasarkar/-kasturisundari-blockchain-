@@ -19,6 +19,7 @@ for (const old of ['kasturi-mantra-wallet-extension.zip', 'dhana-wallet-extensio
 
 // 1. Pack clean Chrome / Edge MV3 archive + Firefox MV3 archive with gecko ID
 const ffManifest = JSON.parse(readFileSync(resolve(dist, 'manifest.json'), 'utf8'));
+ffManifest.background = { scripts: ['background.js'], type: 'module' };
 ffManifest.browser_specific_settings = {
   gecko: { id: 'dhana-wallet@yugala.org', strict_min_version: '121.0' },
 };
@@ -55,17 +56,17 @@ for (const entry of ['popup.js', 'assets', 'chunks', 'icons']) {
 }
 const popupHtml = readFileSync(resolve(dist, 'popup.html'), 'utf8')
   .replace('./popup.js', `./popup.js?v=${ffManifest.version}`)
-  .replace('</head>', '  <meta name="theme-color" content="#0f1626">\n  <link rel="manifest" href="./manifest.webmanifest">\n</head>');
+  .replace('</head>', '  <meta name="theme-color" content="#0c0f13">\n  <link rel="manifest" href="./manifest.webmanifest">\n</head>');
 writeFileSync(resolve(webDir, 'index.html'), popupHtml);
 writeFileSync(resolve(webDir, 'manifest.webmanifest'), JSON.stringify({
   name: 'Dhana Wallet · धना',
   short_name: 'Dhana',
-  description: 'Post-quantum hybrid Web Wallet (Ed25519 + ML-DSA-65) for KasturiChain Mantra v3.',
+  description: 'Dhana Wallet for KasturiChain Mantra, with separate vaults and hybrid transaction signatures.',
   start_url: '/dhana-web/',
   scope: '/dhana-web/',
   display: 'standalone',
-  background_color: '#0f1626',
-  theme_color: '#0f1626',
+  background_color: '#0c0f13',
+  theme_color: '#0c0f13',
   icons: [
     { src: './icons/icon48.png', sizes: '48x48', type: 'image/png' },
     { src: './icons/icon128.png', sizes: '128x128', type: 'image/png' },

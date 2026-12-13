@@ -79,7 +79,7 @@ describe('Mantra single-operator network', function () {
       const port = Number(new URL(first.url).port);
 
       second = await startNode({ ...producer, period: 100, port });
-      observer = await startNode({ ...base, database: join(root, 'observer.sqlite'), peer: second.url, period: 100 });
+      observer = await startNode({ ...base, database: join(root, 'observer.sqlite'), peer: ['http://127.0.0.1:1', second.url], period: 100 });
       assert.equal((await submit(observer, raw)).status, 405);
       const receipt = await until(async () => {
         const candidate = await request(observer, '/v1/receipts/' + queued.data.id);

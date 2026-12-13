@@ -2,24 +2,12 @@
 
 const { createHash } = require('node:crypto');
 
-const MAX_VALUE = (1n << 256n) - 1n;
-const ACCOUNT = /^निल१[0-9a-f]{64}$/u;
+const { ACCOUNT, MAX_VALUE, MAX_SOURCE_BYTES, RuleError, requireRule, uint, checked } = require('./language-rules.cjs');
+
 const CONTRACT = /^सूत्र१[0-9a-f]{64}$/u;
 const HASH = /^[0-9a-f]{64}$/;
-const MAX_SOURCE_BYTES = 4096;
 const MAX_ENVELOPE_BYTES = 32_000;
 const MAX_LOCKED = 21_000_000n * 10n ** 18n;
-
-class RuleError extends Error {
-  constructor(code, detail) {
-    super(detail || code);
-    this.code = code;
-  }
-}
-
-function requireRule(condition, code, detail) {
-  if (!condition) throw new RuleError(code, detail);
-}
 
 function exactKeys(value, names) {
   requireRule(value && typeof value === 'object' && !Array.isArray(value), 'STRUCTURE');
@@ -37,16 +25,6 @@ function canonical(value, depth = 0) {
 
 function digest(domain, value) {
   return createHash('sha3-256').update(domain + '\0', 'utf8').update(canonical(value), 'utf8').digest('hex');
-}
-
-function uint(value, max = MAX_VALUE) {
-  requireRule(typeof value === 'string' && /^(0|[1-9][0-9]{0,77})$/.test(value), 'INTEGER');
-  return checked(BigInt(value), max);
-}
-
-function checked(value, max = MAX_VALUE) {
-  requireRule(value >= 0n && value <= max, 'ARITHMETIC');
-  return value;
 }
 
 function base64(value, max, length = null) {

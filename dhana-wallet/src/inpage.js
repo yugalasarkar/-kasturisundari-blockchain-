@@ -33,10 +33,12 @@
     name: 'Dhana Wallet',
     version: '4',
     connect: () => call('connect'),
+    connectSocial: () => call('connectSocial', {}, 300000),
+    signSocialChallenge: challenge => call('signSocialChallenge', { challenge }, 300000),
     getAccount: () => call('getAccount'),
     getStatus: () => call('getStatus'),
     submitOperation: operation => call('submitOperation', { operation }, 300000),
-    publishEdition: payload => call('publishEdition', payload, 600000),
+    publishEdition: payload => call('publishEdition', payload, 4 * 60 * 60 * 1000),
   });
   window.dhana = provider;
   if (!window.mantra) window.mantra = provider;

@@ -1,10 +1,12 @@
 import QRCode from 'qrcode';
 import {
   ACCOUNT_RE, DEFAULT_RPC,
-  generateWallet, encryptKeystore, decryptKeystore, sealTransaction,
-  signLegacyClaimWithPrivateKey, formatNila, parseNilaToWei,
+  generateWallet, encryptKeystore, decryptKeystore, sealTransaction, hybridSign,
+  formatNila,
   prepareEdition, bytesToBase64, base64ToBytes,
 } from './crypto.js';
+import { SOCIAL_DOMAIN, socialMessage } from './social.js';
+import { AUTO_LOCK_MS, MAINNET, assertNetwork, normalizeRpc, prepareTransfer, requestLegacyProof, restoreProfiles } from './wallet-policy.js';
 
 const app = document.getElementById('app');
 
@@ -12,6 +14,10 @@ let state = {
   rpcUrl: DEFAULT_RPC,
   keystore: null,
   wallet: null,
+  accounts: [],
+  activeAddress: '',
+  expiresAt: 0,
+  customPin: null,
   tab: 'wallet',
   onboardMode: 'create',
   nodeStatus: null,
@@ -19,8 +25,14 @@ let state = {
   nfts: [],
   history: [],
   contacts: [],
-  showQr: false,
-  showContacts: false,
+  panel: null,
+  review: null,
+  historyFilter: 'all',
+  historySearch: '',
+  draft: { recipient: '', amount: '' },
+  pending: [],
+  connectionError: null,
+  connections: {},
   qrSvgText: '',
   qrForAddress: '',
   rta: null,
@@ -35,7 +47,7 @@ if (!globalThis.chrome?.runtime?.id) {
   document.documentElement.classList.add('web-mode');
 }
 
-const SESSION_KEY = 'unlockedWallet';
+const SESSION_KEY = 'dhanaVaultSessionV2';
 const TAB_SESSION_KEY = 'activeTabName';
 const hasExtLocal = typeof chrome !== 'undefined' && chrome.storage?.local;
 const hasExtSession = typeof chrome !== 'undefined' && chrome.storage?.session;
@@ -79,26 +91,95 @@ async function sessionSet(obj) { await store.sessionSet(obj); }
 async function sessionRemove(keys) { await store.sessionRemove(keys); }
 
 async function loadStorage() {
-  const res = await store.localGet(['keystore', 'rpcUrl', 'activeAddress', 'contacts']);
-  if (res.rpcUrl) state.rpcUrl = res.rpcUrl;
-  if (res.keystore) state.keystore = res.keystore;
+  const res = await store.localGet(['keystore', 'rpcUrl', 'rpcPin', 'activeAddress', 'accounts', 'contacts', 'pendingTransfers', 'connections']);
+  if (res.rpcUrl) {
+    try { state.rpcUrl = normalizeRpc(res.rpcUrl); } catch {}
+  }
+  state.customPin = res.rpcPin;
+  state.accounts = restoreProfiles(res);
+  const profile = state.accounts.find(account => account.address === res.activeAddress) ?? state.accounts[0];
+  state.activeAddress = profile?.address ?? res.activeAddress ?? '';
+  state.keystore = profile?.keystore ?? res.keystore ?? null;
+  state.pending = Array.isArray(res.pendingTransfers) ? res.pendingTransfers.filter(item =>
+    /^[a-f0-9]{64}$/.test(item?.id ?? '') && /^(0|[1-9][0-9]*)$/.test(item.validThrough ?? '')) : [];
+  state.connections = res.connections && typeof res.connections === 'object' ? res.connections : {};
   if (Array.isArray(res.contacts)) state.contacts = res.contacts;
+  await sessionRemove(['unlockedWallet']);
   const sess = await store.sessionGet([SESSION_KEY, TAB_SESSION_KEY, 'pendingApproval']);
-  if (sess.pendingApproval) state.pendingApproval = sess.pendingApproval;
-  if (sess[SESSION_KEY] && state.keystore) {
-    state.wallet = sess[SESSION_KEY];
-    if (['wallet', 'history', 'nfts', 'claim', 'rta'].includes(sess[TAB_SESSION_KEY])) {
+  const approvalId = new URLSearchParams(location.search).get('approve');
+  if (approvalId && approvalId === sess.pendingApproval?.requestId) state.pendingApproval = sess.pendingApproval;
+  const unlocked = sess[SESSION_KEY];
+  if (hasExtSession && unlocked?.wallet?.address === state.activeAddress && unlocked.expiresAt > Date.now() && state.keystore) {
+    state.wallet = unlocked.wallet;
+    state.expiresAt = unlocked.expiresAt;
+    if (['wallet', 'history', 'nfts', 'claim', 'rta', 'settings'].includes(sess[TAB_SESSION_KEY])) {
       state.tab = sess[TAB_SESSION_KEY];
     }
     render();
     await refreshChain();
-  }
+  } else await sessionRemove([SESSION_KEY]);
 }
 
 async function apiGet(path) {
-  const res = await fetch(`${state.rpcUrl}${path}`, { cache: 'no-store' });
+  const res = await fetch(`${state.rpcUrl}${path}`, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+async function lockWallet() {
+  state.wallet = null;
+  state.expiresAt = 0;
+  state.account = null;
+  state.history = [];
+  state.nfts = [];
+  state.review = null;
+  state.panel = null;
+  state.draft = { recipient: '', amount: '' };
+  state.notice = null;
+  await sessionRemove([SESSION_KEY, TAB_SESSION_KEY]);
+  render();
+}
+
+let lastSessionTouch = 0;
+
+function touchSession() {
+  if (!state.wallet) return;
+  const nextExpiry = Date.now() + AUTO_LOCK_MS;
+  state.expiresAt = Math.max(state.expiresAt, nextExpiry);
+  if (hasExtSession && Date.now() - lastSessionTouch >= 30_000) {
+    lastSessionTouch = Date.now();
+    void sessionSet({ [SESSION_KEY]: { wallet: state.wallet, expiresAt: state.expiresAt } }).catch(() => {});
+  }
+}
+
+function currentWallet() {
+  if (!state.wallet || (!state.busy && state.expiresAt <= Date.now())) throw new Error('Unlock the wallet to continue.');
+  touchSession();
+  return state.wallet;
+}
+
+const vaultLock = action => navigator.locks ? navigator.locks.request('dhana-encrypted-vaults', action) : action();
+const storedProfiles = async () => restoreProfiles(await store.localGet(['accounts', 'keystore', 'activeAddress']));
+
+async function saveUnlocked(wallet, keystore, label) {
+  const { profile, accounts } = await vaultLock(async () => {
+    const profiles = await storedProfiles();
+    const previous = profiles.find(item => item.address === wallet.address);
+    const profile = previous ?? { address: wallet.address, keystore, label: label || `Account ${profiles.length + 1}` };
+    const accounts = previous ? profiles : [...profiles, profile];
+    await store.localSet({ accounts, keystore: profile.keystore, activeAddress: wallet.address });
+    return { profile, accounts };
+  });
+  state.accounts = accounts;
+  state.keystore = profile.keystore;
+  state.activeAddress = wallet.address;
+  state.wallet = wallet;
+  state.expiresAt = Date.now() + AUTO_LOCK_MS;
+  if (hasExtSession) await sessionSet({ [SESSION_KEY]: { wallet, expiresAt: state.expiresAt } });
+  state.panel = null;
+  state.tab = 'wallet';
+  if (location.hash === '#migrate') state.tab = 'claim';
+  await refreshChain();
 }
 
 async function checkIncomingAlerts(addr, entries) {
@@ -145,10 +226,17 @@ async function refreshChain({ poll = false } = {}) {
       apiGet('/v1/rta').catch(() => ({ rta: null })),
       apiGet('/v1/legacy-pending').catch(() => ({ legacyPending: null })),
     ]);
+    if (state.wallet?.address !== addr) return;
+    assertNetwork(st, state.rpcUrl, state.customPin);
+    state.connectionError = null;
     state.nodeStatus = st;
     state.account = acc;
     state.nfts = (nftRes.nfts || []).filter(([, n]) => n.owner === addr);
     state.history = histRes.entries || [];
+    const previousPending = state.pending.length;
+    state.pending = state.pending.filter(item => item.sender !== addr || item.network !== st.network ||
+      (!state.history.some(tx => tx.id === item.id) && BigInt(item.validThrough) >= BigInt(st.height)));
+    if (state.pending.length !== previousPending) await store.localSet({ pendingTransfers: state.pending });
     state.rta = rtaRes.rta;
     state.legacyPending = pendRes.legacyPending;
     const alerted = await checkIncomingAlerts(addr, state.history);
@@ -159,38 +247,57 @@ async function refreshChain({ poll = false } = {}) {
       render();
     }
   } catch (err) {
-    if (!poll) state.notice = { type: 'err', text: 'Node connection failed: ' + err.message };
+    const previous = state.connectionError;
+    state.connectionError = err.message;
+    if (poll && previous !== state.connectionError && !['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName)) render();
   }
 }
 
-async function broadcastOperation(operation, opts = {}) {
-  const status = opts.status || await apiGet('/v1/status');
+async function postOperation(operation, opts = {}) {
+  const wallet = currentWallet();
+  const rpc = state.rpcUrl;
+  const status = assertNetwork(opts.status || await apiGet('/v1/status'), rpc, state.customPin);
+  if (opts.network && opts.network !== status.network) throw new Error('The network changed since the review.');
   const nonce = opts.nonce !== undefined
     ? String(opts.nonce)
-    : (BigInt((await apiGet(`/v1/account?address=${encodeURIComponent(state.wallet.address)}`)).nonce || '0') + 1n).toString();
-  const validThrough = (BigInt(status.height) + 1000n).toString();
+    : (BigInt((await apiGet(`/v1/account?address=${encodeURIComponent(wallet.address)}`)).nonce) + 1n).toString();
+  if (currentWallet() !== wallet || state.rpcUrl !== rpc) throw new Error('The account or node changed since the review.');
+  const baseHeight = opts.height !== undefined ? BigInt(opts.height) : BigInt(status.height);
+  const validThrough = (baseHeight + 2000n).toString();
 
-  const bytes = sealTransaction(state.wallet, {
+  const bytes = sealTransaction(wallet, {
     version: '1',
     network: status.network,
-    sender: state.wallet.address,
+    sender: wallet.address,
     nonce,
     validThrough,
     operation,
   });
 
-  const post = await fetch(`${state.rpcUrl}/v1/transactions`, {
+  const post = await fetch(`${rpc}/v1/transactions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/octet-stream' },
     body: bytes,
+    signal: AbortSignal.timeout(12000),
+    redirect: 'error',
   });
   const body = await post.json();
   if (!post.ok && post.status !== 202) {
     throw new Error(body?.error || 'Transaction rejected by network');
   }
+  if (!/^[a-f0-9]{64}$/.test(body.id ?? '')) throw new Error('The node did not return a valid transaction ID.');
+  if (operation.kind === 'send') {
+    const pending = { id: body.id, network: status.network, sender: wallet.address, to: operation.to, amount: operation.amount, validThrough };
+    state.pending = [pending, ...state.pending.filter(item => item.id !== pending.id)].slice(0, 100);
+    await store.localSet({ pendingTransfers: state.pending });
+  }
+  return body.id;
+}
 
-  for (let i = 0; i < 60; i++) {
-    const r = await apiGet(`/v1/receipts/${body.id}`).catch(() => null);
+async function waitReceipt(txId, opts = {}) {
+  const maxAttempts = opts.maxAttempts ?? 150;
+  for (let i = 0; i < maxAttempts; i++) {
+    const r = await apiGet(`/v1/receipts/${txId}`).catch(() => null);
     if (r?.status === 'finalized') {
       if (!r.ok) throw new Error(`Transaction failed: ${r.code || 'REJECTED'}`);
       if (!opts.skipRefresh) await refreshChain();
@@ -198,7 +305,12 @@ async function broadcastOperation(operation, opts = {}) {
     }
     await new Promise(resolve => setTimeout(resolve, 400));
   }
-  return body;
+  throw new Error('Timed out waiting for finalized receipt ' + txId);
+}
+
+async function broadcastOperation(operation, opts = {}) {
+  const id = await postOperation(operation, opts);
+  return await waitReceipt(id, opts);
 }
 
 function h(tag, attrs = {}, ...children) {
@@ -209,7 +321,7 @@ function h(tag, attrs = {}, ...children) {
     else if (v !== null && v !== undefined) el.setAttribute(k, v);
   }
   for (const child of children.flat()) {
-    if (child === null || child === undefined) continue;
+    if (child === null || child === undefined || typeof child === 'boolean') continue;
     el.append(typeof child === 'string' ? document.createTextNode(child) : child);
   }
   return el;
@@ -230,155 +342,113 @@ function downloadJson(filename, obj) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function activeProfile() {
+  return state.accounts.find(profile => profile.address === state.activeAddress);
+}
+
+function shortAddress(address) {
+  return address ? address.slice(0, 10) + '…' + address.slice(-6) : '';
+}
+
+function action(label, onClick, extra = {}) {
+  return h('button', { type: 'button', className: 'btn btn-sec', onClick, ...extra }, label);
+}
+
 function renderHeader() {
-  const hStr = state.nodeStatus ? `#${Number(state.nodeStatus.height).toLocaleString('en-US')}` : 'Mantra v3';
-  return h('div', { className: 'topbar' },
-    h('div', { className: 'brand' },
-      h('img', { src: './icons/icon48.png', alt: '' }),
-      h('span', {}, 'Dhana Wallet · धना')
-    ),
-    h('div', { className: 'row', style: 'flex:0; gap:6px;' },
-      h('span', { className: 'pill' }, `v3 · ${hStr}`),
-      state.wallet && h('button', {
-        className: 'btn btn-sec btn-sm',
-        onClick: async () => {
-          await sessionRemove([SESSION_KEY, TAB_SESSION_KEY]);
-          state.wallet = null; state.notice = null; render();
-        },
-      }, 'Lock')
+  const online = state.nodeStatus && !state.connectionError;
+  return h('header', { className: 'topbar' },
+    h('div', { className: 'brand' }, h('img', { src: './icons/icon48.png', alt: '' }),
+      h('div', {}, h('strong', {}, 'Dhana'), h('span', {}, 'Wallet'))),
+    h('div', { className: 'header-controls' },
+      h('span', { className: 'network-pill' + (online ? ' online' : '') },
+        h('i', { 'aria-hidden': 'true' }), state.rpcUrl === DEFAULT_RPC ? 'KasturiChain' : 'Custom network'),
+      state.wallet && action('Lock', lockWallet, { className: 'btn btn-quiet' })
     )
   );
 }
 
-function renderOnboarding() {
-  const card = h('div', { className: 'card' });
-  if (state.keystore) {
-    let unlockBtn;
-    const passInput = h('input', {
-      type: 'password',
-      placeholder: 'Enter vault passphrase',
-      onKeydown: e => { if (e.key === 'Enter' && !state.busy) unlockBtn.click(); },
-    });
-    unlockBtn = h('button', {
-      className: 'btn',
-      disabled: state.busy ? 'true' : null,
-      onClick: async () => {
-        const pass = passInput.value;
-        state.busy = true; render();
-        try {
-          const w = await decryptKeystore(state.keystore, pass);
-          state.wallet = w;
-          await store.localSet({ activeAddress: w.address });
-          await sessionSet({ [SESSION_KEY]: w });
-          await refreshChain();
-          state.notice = { type: 'ok', text: 'Wallet unlocked for this browser session.' };
-        } catch (e) {
-          state.notice = { type: 'err', text: 'Incorrect passphrase or corrupted keystore.' };
-        } finally { state.busy = false; render(); }
-      },
-    }, state.busy ? 'Decrypting…' : 'Unlock Wallet');
-    card.append(
-      h('strong', {}, 'Unlock Encrypted Vault (Ed25519 + ML-DSA-65)'),
-      h('label', {}, 'Passphrase', passInput),
-      unlockBtn,
-      h('button', {
-        className: 'btn btn-sec btn-sm',
-        onClick: async () => {
-          if (!confirm('Remove the locally stored vault? Make sure you have backed up your key.json first!')) return;
-          await store.localRemove(['keystore', 'activeAddress']);
-          await sessionRemove([SESSION_KEY, TAB_SESSION_KEY]);
-          state.keystore = null; state.wallet = null; state.notice = null; render();
-        },
-      }, 'Replace / Import Another Wallet')
-    );
-    return card;
-  }
-
-  const tabs = h('div', { className: 'row' },
-    h('button', {
-      className: `tab ${state.onboardMode === 'create' ? 'active' : ''}`,
-      onClick: () => { state.onboardMode = 'create'; state.notice = null; render(); },
-    }, 'Create New Wallet'),
-    h('button', {
-      className: `tab ${state.onboardMode === 'import' ? 'active' : ''}`,
-      onClick: () => { state.onboardMode = 'import'; state.notice = null; render(); },
-    }, 'Import key.json')
+function renderOnboarding({ add = false } = {}) {
+  const locked = !add && state.keystore;
+  const mode = locked ? 'unlock' : state.onboardMode;
+  const form = h('form', { className: 'auth-form' });
+  const label = add || mode !== 'unlock' ? h('input', { name: 'account-label', maxlength: '40', placeholder: 'e.g. Personal vault' }) : null;
+  const pass = h('input', { type: 'password', name: 'passphrase', autocomplete: mode === 'create' ? 'new-password' : 'current-password',
+    required: 'true', placeholder: mode === 'create' ? '16 characters or more' : 'Vault passphrase' });
+  const repeat = mode === 'create' && h('input', { type: 'password', name: 'confirm', autocomplete: 'new-password', required: 'true', placeholder: 'Repeat passphrase' });
+  const file = mode === 'import' && h('input', { type: 'file', name: 'keystore', accept: '.json,application/json', required: 'true' });
+  form.append(
+    ...[label && h('label', {}, 'Account name', label), file && h('label', {}, 'Encrypted keystore', file),
+      h('label', {}, 'Passphrase', pass), repeat && h('label', {}, 'Confirm passphrase', repeat)].filter(Boolean),
+    h('button', { className: 'btn', type: 'submit', disabled: state.busy ? 'true' : null },
+      state.busy ? 'Opening vault…' : mode === 'unlock' ? 'Unlock wallet' : mode === 'import' ? 'Import wallet' : 'Create wallet')
   );
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (state.busy) return;
+    const password = pass.value;
+    const name = label?.value.trim();
+    const selected = file && file.files?.[0];
+    if (mode === 'create' && password.length < 16) return setNotice('err', 'Use at least 16 characters for a new vault.');
+    if (repeat && repeat.value !== password) return setNotice('err', 'Passphrases do not match.');
+    if (mode === 'import' && (!selected || selected.size > 20_000)) return setNotice('err', 'Choose a valid encrypted key.json file.');
+    pass.value = '';
+    if (repeat) repeat.value = '';
+    state.busy = true;
+    render();
+    try {
+      const keystore = mode === 'import' ? JSON.parse(await selected.text()) : state.keystore;
+      const wallet = mode === 'create' ? generateWallet() : await decryptKeystore(keystore, password);
+      const encrypted = mode === 'create' ? await encryptKeystore(wallet, password) : keystore;
+      await saveUnlocked(wallet, encrypted, name);
+      state.notice = mode === 'create' ? { type: 'ok', text: 'Vault created. Download your encrypted backup in Settings.' } : null;
+    } catch {
+      state.notice = { type: 'err', text: 'Could not open this vault. Check the passphrase and keystore file.' };
+    } finally { state.busy = false; render(); }
+  });
+  const card = h('section', { className: 'card auth-panel' },
+    h('div', { className: 'auth-heading' },
+      h('h1', {}, add ? 'Add an account' : locked ? 'Unlock Dhana' : 'Your Mantra wallet'),
+      h('p', {}, add ? 'Keep separate vaults for payments, collecting, and publishing.' : locked ?
+        activeProfile()?.label || 'Open your encrypted vault.' : 'Create a local encrypted vault for NILA and Satya collectibles.')),
+    !locked && h('div', { className: 'segments' },
+      ...[['create','Create vault'],['import','Import backup']].map(([id, name]) =>
+        action(name, () => { state.onboardMode = id; state.notice = null; render(); },
+          { className: 'segment' + (mode === id ? ' selected' : ''), 'aria-pressed': String(mode === id) }))),
+    form,
+    add && action('Cancel', () => { state.panel = null; render(); }, { className: 'btn btn-quiet' }),
+    locked && state.accounts.length > 1 && action('Switch account', () => { state.panel = 'accounts'; render(); }, { className: 'btn btn-quiet' })
+  );
+  return h('div', { className: 'auth-shell' },
+    h('div', { className: 'auth-art' }, h('img', { src: './icons/icon128.png', alt: '' }),
+      h('div', {}, h('span', {}, 'Dhana Wallet'), h('small', {}, 'Ed25519 + ML-DSA-65'))), card);
+}
 
-  if (state.onboardMode === 'create') {
-    const pass1 = h('input', { type: 'password', placeholder: '8+ characters (16+ recommended for CLI parity)' });
-    const pass2 = h('input', { type: 'password', placeholder: 'Confirm passphrase' });
-    card.append(
-      tabs,
-      h('p', { className: 'muted' }, 'Generates a post-quantum Ed25519 + ML-DSA-65 wallet locally inside your browser.'),
-      h('label', {}, 'Vault Passphrase', pass1),
-      h('label', {}, 'Confirm Passphrase', pass2),
-      h('button', {
-        className: 'btn',
-        disabled: state.busy ? 'true' : null,
-        onClick: async () => {
-          if (pass1.value.length < 8) return setNotice('err', 'Passphrase must be at least 8 characters.');
-          if (pass1.value !== pass2.value) return setNotice('err', 'Passphrases do not match.');
-          state.busy = true; render();
-          try {
-            const w = generateWallet();
-            const ks = await encryptKeystore(w, pass1.value);
-            await store.localSet({ keystore: ks, activeAddress: w.address, rpcUrl: state.rpcUrl });
-            await sessionSet({ [SESSION_KEY]: w });
-            state.keystore = ks; state.wallet = w;
-            await refreshChain();
-            state.notice = { type: 'ok', text: 'Quantum-safe wallet created! Be sure to download your key.json backup.' };
-          } catch (e) {
-            state.notice = { type: 'err', text: e.message };
-          } finally { state.busy = false; render(); }
-        },
-      }, state.busy ? 'Generating & Encrypting…' : 'Create निल१ Wallet')
-    );
-  } else {
-    let parsedJson = null;
-    const fileStatus = h('span', { className: 'muted' }, 'No key.json file selected yet');
-    const fileInput = h('input', {
-      type: 'file',
-      accept: '.json,application/json',
-      onChange: async e => {
-        const f = e.target.files?.[0];
-        if (!f) return;
-        try {
-          parsedJson = JSON.parse(await f.text());
-          fileStatus.textContent = `Selected: ${f.name} (ready to decrypt)`;
-        } catch {
-          parsedJson = null;
-          fileStatus.textContent = 'Invalid JSON file';
-        }
-      },
-    });
-    const passInput = h('input', { type: 'password', placeholder: 'Enter key.pass content or passphrase' });
-    card.append(
-      tabs,
-      h('p', { className: 'muted' }, '100% compatible with key.json files created by the Mantra CLI or backup vaults.'),
-      h('label', {}, 'Encrypted Keystore (key.json)', fileInput, fileStatus),
-      h('label', {}, 'Passphrase (key.pass)', passInput),
-      h('button', {
-        className: 'btn',
-        disabled: state.busy ? 'true' : null,
-        onClick: async () => {
-          if (!parsedJson) return setNotice('err', 'Select a valid key.json file first.');
-          state.busy = true; render();
-          try {
-            const w = await decryptKeystore(parsedJson, passInput.value.trim());
-            await store.localSet({ keystore: parsedJson, activeAddress: w.address, rpcUrl: state.rpcUrl });
-            await sessionSet({ [SESSION_KEY]: w });
-            state.keystore = parsedJson; state.wallet = w;
-            await refreshChain();
-            state.notice = { type: 'ok', text: 'Wallet imported and unlocked.' };
-          } catch (e) {
-            state.notice = { type: 'err', text: 'Decryption failed: check the keystore file and passphrase.' };
-          } finally { state.busy = false; render(); }
-        },
-      }, state.busy ? 'Decrypting…' : 'Import & Unlock Wallet')
-    );
-  }
-  return card;
+function renderAccounts() {
+  const rows = state.accounts.map(profile => h('li', { className: 'account-row' },
+    h('div', { className: 'account-mark', 'aria-hidden': 'true' }, profile.label.slice(0, 1).toUpperCase()),
+    h('div', { className: 'account-name' }, h('strong', {}, profile.label), h('span', { className: 'mono' }, shortAddress(profile.address))),
+    h('button', { type: 'button', className: 'btn btn-sec btn-sm', disabled: profile.address === state.activeAddress ? 'true' : null, onClick: async () => {
+      await lockWallet();
+      state.activeAddress = profile.address;
+      state.keystore = profile.keystore;
+      await vaultLock(() => store.localSet({ activeAddress: profile.address, keystore: profile.keystore }));
+      render();
+    } }, profile.address === state.activeAddress ? 'Current' : 'Switch')));
+  return h('section', { className: 'card' },
+    h('div', { className: 'section-head' }, h('h2', {}, 'Accounts'),
+      action('Done', () => { state.panel = null; render(); }, { className: 'btn btn-quiet' })),
+    h('ul', { className: 'account-list' }, ...rows),
+    action('Add account', () => { state.panel = 'add'; state.onboardMode = 'create'; render(); })
+  );
+}
+
+function changeTab(tab) {
+  state.tab = tab;
+  state.panel = null;
+  state.review = null;
+  state.notice = null;
+  void sessionSet({ [TAB_SESSION_KEY]: tab });
+  render();
 }
 
 function makeContactPicker(targetInput) {
@@ -416,7 +486,7 @@ function makeQrBox(address) {
   return box;
 }
 
-function renderContactsCard(toInput) {
+function renderContactsCard() {
   const nameInput = h('input', { placeholder: 'Contact label (e.g. Library Treasury)' });
   const addrInput = h('input', { className: 'ltr', placeholder: 'निल१...' });
   const card = h('div', { className: 'card' },
@@ -448,10 +518,10 @@ function renderContactsCard(toInput) {
           h('div', { className: 'row', style: 'flex:0;gap:4px;' },
             h('button', {
               className: 'btn btn-sec btn-sm',
-              onClick: () => { toInput.value = c.address; setNotice('ok', `Selected ${c.name}`); },
+              onClick: () => { state.draft.recipient = c.address; state.panel = 'send'; render(); },
             }, 'Use'),
             h('button', {
-              className: 'btn btn-sec btn-sm',
+              className: 'btn btn-sec btn-sm', 'aria-label': 'Remove ' + c.name,
               onClick: async () => {
                 state.contacts = state.contacts.filter(x => x.address !== c.address);
                 await store.localSet({ contacts: state.contacts });
@@ -469,86 +539,135 @@ function renderContactsCard(toInput) {
 }
 
 function renderWalletTab() {
-  const bal = formatNila(state.account?.balance || '0');
-  const toInput = h('input', { className: 'ltr', placeholder: 'निल१...' });
-  const amtInput = h('input', { className: 'ltr', placeholder: '10.5' });
-  const notifDefault = typeof Notification !== 'undefined' && Notification.permission === 'default';
-
-  const balCard = h('div', { className: 'card' },
-    h('div', { className: 'balance-val' }, `${bal} NILA`),
-    h('div', {
-      className: 'addr-box',
-      title: 'Click to copy address',
-      onClick: async () => {
-        await navigator.clipboard.writeText(state.wallet.address);
-        setNotice('ok', 'Copied निल१ address to clipboard.');
-      },
-    }, state.wallet.address),
-    h('div', { className: 'row muted', style: 'justify-content:space-between;' },
-      h('span', {}, `Nonce: ${state.account?.nonce ?? '0'}`),
-      h('span', {}, `Height: #${Number(state.nodeStatus?.height || 0).toLocaleString('en-US')}`)
+  const address = state.wallet.address;
+  const balance = state.account?.balance;
+  const exact = balance == null ? '—' : formatNila(balance);
+  const [whole, fraction = ''] = exact.split('.');
+  const visibleFraction = fraction.slice(0, 6).replace(/0+$/, '');
+  const visibleBalance = fraction.length <= 6 ? exact : whole === '0' && !visibleFraction ? '< 0.000001' :
+    '≈ ' + whole + (visibleFraction ? '.' + visibleFraction : '');
+  const account = activeProfile();
+  const hero = h('section', { className: 'balance-card' },
+    h('div', { className: 'balance-top' },
+      h('div', {}, h('p', { className: 'eyebrow' }, state.connectionError ? 'Last verified balance' : 'Available balance'),
+        h('h1', { className: 'balance-val', 'aria-label': exact + ' NILA', title: exact + ' NILA' },
+          visibleBalance, h('span', {}, ' NILA'))),
+      h('div', { className: 'asset-orbit', 'aria-hidden': 'true' }, h('span', {}, 'N'))
     ),
-    state.showQr && makeQrBox(state.wallet.address),
-    h('div', { className: 'row', style: 'flex-wrap:wrap;' },
-      h('button', {
-        className: 'btn btn-sec btn-sm',
-        onClick: async () => { state.busy = true; render(); await refreshChain(); state.busy = false; render(); },
-      }, 'Refresh'),
-      h('button', {
-        className: 'btn btn-sec btn-sm',
-        onClick: () => { state.showQr = !state.showQr; render(); },
-      }, state.showQr ? 'Hide QR' : 'QR Code'),
-      h('button', {
-        className: 'btn btn-sec btn-sm',
-        onClick: () => { state.showContacts = !state.showContacts; render(); },
-      }, state.showContacts ? 'Hide Contacts' : `Contacts (${state.contacts.length})`),
-      h('button', {
-        className: 'btn btn-sec btn-sm',
-        onClick: () => downloadJson(`dhana-${state.wallet.address.slice(4, 12)}.key.json`, state.keystore),
-      }, 'Backup'),
-      notifDefault && h('button', {
-        className: 'btn btn-sec btn-sm',
-        onClick: async () => {
-          const res = await Notification.requestPermission().catch(() => 'denied');
-          setNotice(res === 'granted' ? 'ok' : 'err', res === 'granted' ? 'Incoming NILA/NFT alerts enabled!' : 'Browser notifications blocked.');
-        },
-      }, 'Alerts')
+    h('div', { className: 'identity-row' },
+      action(account?.label ?? 'Personal account', () => { state.panel = 'accounts'; render(); }, { className: 'account-button' }),
+      action(shortAddress(address), async () => {
+        await navigator.clipboard.writeText(address);
+        setNotice('ok', 'Address copied.');
+      }, { className: 'address-button mono', title: address, 'aria-label': 'Copy full wallet address' })
+    ),
+    h('div', { className: 'quick-actions' },
+      action('Send', () => { state.panel = 'send'; render(); }, { className: 'btn' }),
+      action('Receive', () => { state.panel = 'receive'; render(); }),
+      action('Contacts', () => { state.panel = 'contacts'; render(); })
     )
   );
 
-  const sendCard = h('div', { className: 'card' },
-    h('strong', {}, 'Send NILA (Hybrid Post-Quantum Signature)'),
-    makeContactPicker(toInput),
-    h('label', {}, 'Recipient Address (निल१...)', toInput),
-    h('label', {}, 'Amount (NILA)', amtInput),
-    h('button', {
-      className: 'btn',
-      disabled: state.busy ? 'true' : null,
-      onClick: async () => {
-        const to = toInput.value.trim();
-        if (!ACCOUNT_RE.test(to)) return setNotice('err', 'Recipient must start with निल१ followed by 64 hex characters.');
-        let wei;
-        try {
-          wei = parseNilaToWei(amtInput.value);
-          if (BigInt(wei) <= 0n) throw new Error();
-        } catch {
-          return setNotice('err', 'Enter a valid amount greater than 0.');
-        }
-        state.busy = true; render();
-        try {
-          const receipt = await broadcastOperation({ kind: 'send', to, amount: wei });
-          setNotice('ok', `Sent and finalized at block #${receipt.height}!`);
-        } catch (e) {
-          setNotice('err', e.message);
-        } finally { state.busy = false; render(); }
-      },
-    }, state.busy ? 'Signing & Broadcasting…' : 'Send NILA')
+  const pending = state.pending.filter(item => item.sender === address && item.network === state.nodeStatus?.network);
+  const activity = h('section', { className: 'card activity-card' },
+    h('div', { className: 'section-head' }, h('h2', {}, 'Recent activity'),
+      action('View all', () => changeTab('history'), { className: 'btn btn-quiet' })),
+    pending.length || state.history.length ? renderActivity([...pending.map(item => ({ ...item, kind: 'send', pending: true })), ...state.history].slice(0, 4)) :
+      h('p', { className: 'empty muted' }, 'Your incoming and outgoing transactions will appear here.')
   );
+  const summary = h('div', { className: 'wallet-summary' },
+    h('section', { className: 'card summary-card' },
+      h('span', { className: 'eyebrow' }, 'Collectibles'), h('strong', {}, String(state.nfts.length)),
+      action('Open collection', () => changeTab('nfts'), { className: 'btn btn-quiet' })),
+    h('section', { className: 'card summary-card' },
+      h('span', { className: 'eyebrow' }, 'Network'), h('strong', {}, state.nodeStatus ? 'Block ' + state.nodeStatus.height : 'Awaiting node'),
+      action('Refresh balance', async () => { await refreshChain(); render(); }, { className: 'btn btn-quiet' })));
+  return [h('div', { className: 'wallet-grid' }, hero, summary, activity)];
+}
 
-  const cards = [balCard];
-  if (state.showContacts) cards.push(renderContactsCard(toInput));
-  cards.push(sendCard);
-  return cards;
+function renderTransfer() {
+  const sender = currentWallet().address;
+  const to = h('input', { className: 'ltr', value: state.draft.recipient, placeholder: 'निल१…', required: 'true',
+    autocomplete: 'off', onInput: event => { state.draft.recipient = event.target.value; } });
+  const amount = h('input', { className: 'ltr', value: state.draft.amount, placeholder: '0.00', inputmode: 'decimal',
+    required: 'true', autocomplete: 'off', onInput: event => { state.draft.amount = event.target.value; } });
+  const form = h('form', { className: 'card overlay-card' },
+    h('div', { className: 'section-head' }, h('h2', {}, 'Send NILA'),
+      action('Close', () => { state.panel = null; render(); }, { className: 'btn btn-quiet' })),
+    h('label', {}, 'Recipient', to), makeContactPicker(to),
+    h('label', {}, 'Amount in NILA', amount),
+    action('Use maximum', () => {
+      if (!state.account) return;
+      amount.value = formatNila(state.account.balance).replaceAll(',', '');
+      state.draft.amount = amount.value;
+    }, { className: 'btn btn-quiet' }),
+    h('p', { className: 'muted' }, 'Available ' + (state.account ? formatNila(state.account.balance) + ' NILA' : 'after connecting')),
+    h('button', { className: 'btn', type: 'submit', disabled: state.busy ? 'true' : null }, 'Review transfer'));
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (state.busy) return;
+    state.draft = { recipient: to.value, amount: amount.value };
+    try {
+      state.busy = true;
+      const [st, account] = await Promise.all([apiGet('/v1/status'), apiGet('/v1/account?address=' + encodeURIComponent(sender))]);
+      assertNetwork(st, state.rpcUrl, state.customPin);
+      if (currentWallet().address !== sender || account.address !== sender) throw new Error('The sending account changed.');
+      const operation = prepareTransfer({ ...state.draft, sender, balance: account.balance });
+      state.review = { operation, sender, network: st.network, height: st.height, balance: account.balance };
+      state.panel = 'review';
+      state.notice = null;
+    } catch (error) { state.notice = { type: 'err', text: error.message }; }
+    finally { state.busy = false; render(); }
+  });
+  return form;
+}
+
+function renderReview() {
+  const { operation, sender, network, height, balance } = state.review;
+  const contact = state.contacts.find(item => item.address === operation.to);
+  const line = (label, value, mono = false) => h('div', { className: 'review-row' }, h('dt', {}, label), h('dd', { className: mono ? 'mono' : '' }, value));
+  return h('section', { className: 'card overlay-card' },
+    h('h2', {}, 'Review transfer'),
+    h('div', { className: 'review-amount' }, formatNila(operation.amount), h('span', {}, ' NILA')),
+    h('dl', { className: 'review-list' },
+      line('Recipient', contact ? contact.name + ' · ' + operation.to : operation.to, true),
+      line('From', sender, true), line('Network', network === MAINNET ? 'KasturiChain Mantra' : network, network !== MAINNET),
+      line('Expected balance after transfer', formatNila(BigInt(balance) - BigInt(operation.amount)) + ' NILA'),
+      line('Balance checked at block', height)),
+    h('div', { className: 'row' },
+      action('Edit', () => { state.panel = 'send'; state.review = null; render(); }, { disabled: state.busy ? 'true' : null }),
+      h('button', { type: 'button', className: 'btn', disabled: state.busy ? 'true' : null, onClick: async () => {
+        state.busy = true;
+        render();
+        try {
+          const account = await apiGet('/v1/account?address=' + encodeURIComponent(sender));
+          if (currentWallet().address !== sender || account.address !== sender || BigInt(account.balance) < BigInt(operation.amount)) {
+            throw new Error('The account or available balance changed. Review the transfer again.');
+          }
+          const id = await postOperation(operation, { network });
+          state.panel = null;
+          state.draft = { recipient: '', amount: '' };
+          changeTab('history');
+          state.notice = { type: 'ok', text: 'Transfer submitted. Checking finality…' };
+          render();
+          const receipt = await waitReceipt(id);
+          setNotice('ok', 'Transfer finalized at block ' + receipt.height + '.');
+        } catch (error) { setNotice('err', error.message); }
+        finally { state.busy = false; render(); }
+      } }, state.busy ? 'Submitting…' : 'Sign and send'))
+  );
+}
+
+function renderReceive() {
+  return h('section', { className: 'card overlay-card receive-card' },
+    h('div', { className: 'section-head' }, h('h2', {}, 'Receive NILA'),
+      action('Close', () => { state.panel = null; render(); }, { className: 'btn btn-quiet' })),
+    makeQrBox(state.wallet.address),
+    h('p', { className: 'mono', dir: 'ltr' }, state.wallet.address),
+    action('Copy address', async () => {
+      await navigator.clipboard.writeText(state.wallet.address);
+      setNotice('ok', 'Address copied.');
+    }));
 }
 
 function renderNftsTab() {
@@ -574,6 +693,7 @@ function renderNftsTab() {
           onClick: async () => {
             const to = toInput.value.trim();
             if (!ACCOUNT_RE.test(to)) return setNotice('err', 'Enter a valid निल१... address.');
+            if (!confirm('Transfer collectible ' + tokenId + ' to ' + to + '?')) return;
             state.busy = true; render();
             try {
               const r = await broadcastOperation({ kind: 'nft-transfer', tokenId, to });
@@ -592,69 +712,61 @@ function renderNftsTab() {
 }
 
 function renderClaimTab() {
-  const lp = state.legacyPending;
-  const keyInput = h('input', { type: 'password', className: 'ltr', placeholder: '0x... (64-hex private key) OR 12/24-word phrase' });
-  const toggleBtn = h('button', {
-    className: 'btn btn-sec btn-sm',
-    style: 'flex:0; white-space:nowrap;',
-    type: 'button',
-    onClick: () => {
-      const show = keyInput.type === 'password';
-      keyInput.type = show ? 'text' : 'password';
-      toggleBtn.textContent = show ? 'Hide' : 'Show';
-    },
-  }, 'Show');
-
-  const claimCard = h('div', { className: 'card' },
-    h('strong', {}, 'Migrate Legacy Account (0x → निल१)'),
-    h('p', { className: 'muted' }, 'Your 0x private key (64 hex chars) or 12-word phrase is used strictly in memory to sign the EIP-712 claim and sweep NILA, NFTs, and bonds into your quantum-safe wallet without ever being stored.'),
-    h('label', {}, 'Legacy Private Key (64 hex) or Recovery Phrase',
-      h('div', { className: 'row' }, keyInput, toggleBtn)
-    ),
-    h('button', {
-      className: 'btn',
-      disabled: state.busy ? 'true' : null,
-      onClick: async () => {
-        if (!lp) return setNotice('err', 'No legacyPending state returned by node.');
-        const secret = keyInput.value;
+  const pending = state.legacyPending;
+  const isExtension = Boolean(globalThis.chrome?.runtime?.id);
+  const proof = state.review?.kind === 'legacy' ? state.review : null;
+  const card = h('section', { className: 'card' },
+    h('h2', {}, 'Legacy migration'),
+    h('p', { className: 'muted' }, 'Sign the claim in your existing Ethereum wallet, then approve it in Dhana.'),
+    h('div', { className: 'review-row' }, h('span', {}, 'Receiving Mantra account'), h('strong', { className: 'mono' }, state.wallet.address)),
+    pending && h('p', { className: 'muted' }, `Snapshot block ${pending.checkpointHeight} · Claim cutoff ${pending.claimCutoffHeight}`));
+  if (!pending) {
+    card.append(h('p', { className: 'empty' }, 'The node has not returned migration data.'));
+  } else if (!pending.entries?.length) {
+    card.append(h('p', { className: 'empty' }, 'No unclaimed entries are available from this checkpoint.'));
+  } else if (proof) {
+    card.append(h('div', { className: 'item' },
+      h('strong', {}, formatNila(proof.rights.wei) + ' NILA'),
+      h('span', { className: 'mono' }, proof.legacyAddress),
+      h('span', { className: 'muted' }, `${proof.rights.nfts?.length || 0} collectibles · Mining bond ${formatNila(proof.rights.miningBondWei)} NILA · Validator bond ${formatNila(proof.rights.validatorBondWei)} NILA`)),
+      h('button', { type: 'button', className: 'btn', disabled: state.busy ? 'true' : null, onClick: async () => {
         state.busy = true; render();
         try {
-          const st = await apiGet('/v1/status');
-          const { legacyAddress, legacySignature } = await signLegacyClaimWithPrivateKey(
-            secret, lp, st.network, state.wallet.address
-          );
-          keyInput.value = '';
-          const r = await broadcastOperation({ kind: 'legacy-claim', legacyAddress, legacySignature });
-          setNotice('ok', `Claimed ${formatNila(r.wei)} NILA and ${r.nfts} NFT(s) from ${legacyAddress.slice(0, 10)}… at block #${r.height}!`);
-        } catch (e) {
-          setNotice('err', e.message);
-        } finally { state.busy = false; render(); }
-      },
-    }, state.busy ? 'Signing & Claiming…' : 'Sign & Claim Legacy Balance')
-  );
-
-  const pendCard = h('div', { className: 'card' },
-    h('strong', {}, lp ? `Pending Accounts (${lp.entries.length}) · Cutoff #${Number(lp.claimCutoffHeight).toLocaleString('en-US')}` : 'Pending Accounts')
-  );
-  if (lp?.entries?.length) {
-    const list = h('div', { className: 'list' });
-    for (const [addr, info] of lp.entries) {
-      list.append(h('div', { className: 'item' },
-        h('div', { className: 'mono' }, addr),
-        h('div', {}, `${formatNila(info.wei)} NILA` +
-          (BigInt(info.miningBondWei) > 0n ? ` + mining bond ${formatNila(info.miningBondWei)}` : '') +
-          (BigInt(info.validatorBondWei) > 0n ? ` + validator bond ${formatNila(info.validatorBondWei)}` : '') +
-          (info.nfts?.length ? ` + ${info.nfts.length} NFT(s)` : ''))
-      ));
-    }
-    pendCard.append(list);
+          const [status, fresh] = await Promise.all([apiGet('/v1/status'), apiGet('/v1/legacy-pending')]);
+          assertNetwork(status, state.rpcUrl, state.customPin);
+          const next = fresh.legacyPending;
+          if (currentWallet().address !== proof.destination || next?.checkpointHash !== proof.checkpoint ||
+              next.allocationRoot !== proof.allocation || BigInt(status.height) >= BigInt(next.claimCutoffHeight) ||
+              !next.entries.some(([address]) => address.toLowerCase() === proof.legacyAddress)) {
+            throw new Error('The claim has changed. Start a fresh review.');
+          }
+          const receipt = await broadcastOperation({ kind: 'legacy-claim', legacyAddress: proof.legacyAddress,
+            legacySignature: proof.legacySignature }, { network: MAINNET });
+          state.review = null;
+          setNotice('ok', 'Migration claim finalized at block ' + receipt.height + '.');
+        } catch (error) { setNotice('err', error.message); }
+        finally { state.busy = false; render(); }
+      } }, 'Approve claim in Dhana'));
+  } else if (isExtension) {
+    card.append(h('a', { className: 'btn', href: 'https://satya.yugala.org/dhana-web/#migrate', target: '_blank', rel: 'noopener noreferrer' }, 'Open wallet migration'));
+  } else {
+    card.append(h('button', { type: 'button', className: 'btn', disabled: state.busy ? 'true' : null, onClick: async () => {
+      state.busy = true; render();
+      try {
+        const destination = currentWallet().address;
+        const status = assertNetwork(await apiGet('/v1/status'), state.rpcUrl, state.customPin);
+        const result = await requestLegacyProof(window.ethereum, pending, status, destination);
+        if (currentWallet().address !== destination) throw new Error('The receiving account changed.');
+        state.review = { ...result, kind: 'legacy', destination, allocation: pending.allocationRoot };
+      } catch (error) { setNotice('err', error.message); }
+      finally { state.busy = false; render(); }
+    } }, 'Sign in your Ethereum wallet'));
   }
-  return [claimCard, pendCard];
+  return [card];
 }
 
 function renderRtaTab() {
   const rta = state.rta;
-  const rpcInput = h('input', { className: 'ltr', value: state.rpcUrl });
   const rtaCard = h('div', { className: 'card' },
     h('strong', {}, 'Native Proof of Ṛta Mining'),
     rta ? h('div', { className: 'list' },
@@ -688,24 +800,73 @@ function renderRtaTab() {
     ) : h('p', { className: 'muted' }, 'Loading Proof of Ṛta state…')
   );
 
-  const settingsCard = h('div', { className: 'card' },
-    h('strong', {}, 'Node Settings (Mantra RPC)'),
-    h('label', {}, 'Mantra API Gateway URL', rpcInput),
-    h('button', {
-      className: 'btn btn-sec btn-sm',
-      onClick: async () => {
-        state.rpcUrl = rpcInput.value.trim().replace(/\/+$/, '');
-        await store.localSet({ rpcUrl: state.rpcUrl });
-        await refreshChain();
-        setNotice('ok', 'Node settings saved and refreshed.');
-      },
-    }, 'Save & Refresh')
+  return [rtaCard];
+}
+
+function renderSettings() {
+  const rpc = h('input', { className: 'ltr', value: state.rpcUrl, autocomplete: 'off' });
+  const fingerprint = h('input', { className: 'ltr', value: state.customPin ?? '', placeholder: '64 hexadecimal characters', autocomplete: 'off' });
+  const profile = activeProfile();
+  const name = h('input', { value: profile?.label ?? '', maxlength: '40' });
+  const account = h('section', { className: 'card' },
+    h('h2', {}, 'Vault and accounts'),
+    h('label', {}, 'Account name', name),
+    h('div', { className: 'row' },
+      action('Save name', async () => {
+        const label = name.value.trim();
+        if (!label) return setNotice('err', 'Enter an account name.');
+        const address = state.activeAddress;
+        state.accounts = await vaultLock(async () => {
+          const accounts = (await storedProfiles()).map(item => item.address === address ? { ...item, label } : item);
+          await store.localSet({ accounts });
+          return accounts;
+        });
+        setNotice('ok', 'Account renamed.');
+      }),
+      action('Manage accounts', () => { state.panel = 'accounts'; render(); })),
+    action('Download encrypted backup', () => downloadJson(`dhana-${state.wallet.address.slice(4, 12)}.key.json`, state.keystore)),
+    h('p', { className: 'muted' }, 'The vault stays unlocked for 24 hours of inactivity (paused during uploads), or lock it anytime above.')
   );
-  return [rtaCard, settingsCard];
+  const network = h('section', { className: 'card' }, h('h2', {}, 'Network settings'),
+    h('label', {}, 'Mantra node URL', rpc),
+    h('label', {}, 'Trusted fingerprint for a custom node', fingerprint),
+    action('Verify and save node', async () => {
+      try {
+        const url = normalizeRpc(rpc.value.trim());
+        const pin = fingerprint.value.trim().toLowerCase();
+        if (globalThis.chrome?.runtime?.id && url !== DEFAULT_RPC) {
+          const granted = await chrome.permissions.request({ origins: [new URL(url).origin + '/*'] });
+          if (!granted) throw new Error('Node access was not granted.');
+        }
+        const response = await fetch(url + '/v1/status', { redirect: 'error', signal: AbortSignal.timeout(8000), cache: 'no-store' });
+        if (!response.ok) throw new Error('Node unavailable.');
+        assertNetwork(await response.json(), url, pin);
+        await store.localSet({ rpcUrl: url, rpcPin: pin });
+        state.rpcUrl = url; state.customPin = pin; state.nodeStatus = null; state.account = null; state.history = [];
+        await refreshChain();
+        setNotice('ok', 'Node verified and saved.');
+      } catch (error) { setNotice('err', error.message); }
+    }));
+  const access = h('section', { className: 'card' }, h('h2', {}, 'Connected sites'),
+    ...Object.entries(state.connections).filter(([, item]) => item.address === state.activeAddress).map(([origin]) =>
+      h('div', { className: 'review-row' }, h('span', {}, origin), action('Disconnect', async () => {
+        const { connections = {} } = await store.localGet(['connections']);
+        delete connections[origin];
+        await store.localSet({ connections });
+        state.connections = connections;
+        render();
+      }, { className: 'btn btn-quiet' }))),
+    !Object.values(state.connections).some(item => item.address === state.activeAddress) && h('p', { className: 'muted' }, 'No sites have access to this account.'));
+  return [h('div', { className: 'settings-grid' }, account, network, access,
+    h('section', { className: 'card' }, h('h2', {}, 'Migration'),
+      h('p', { className: 'muted' }, 'Review rights linked to an old KasturiChain address.'),
+      action('Open legacy migration', () => changeTab('claim'))))];
 }
 
 function describeApprovalOp(op) {
   if (!op || !op.kind) return ['Action: operation'];
+  if (op.kind === 'send') return ['Send ' + formatNila(op.amount) + ' NILA', 'Recipient: ' + op.to];
+  if (op.kind === 'nft-transfer') return ['Transfer collectible ' + op.tokenId, 'Recipient: ' + op.to];
   if (op.kind === 'nft-list') {
     return ['Action: List Satya NFT for Sale', `Token ID: #${String(op.tokenId).slice(0, 18)}…`, `Listing Price: ${formatNila(op.price)} NILA`];
   }
@@ -733,15 +894,23 @@ function describeApprovalOp(op) {
   if (op.kind === 'dex-swap') {
     return ['Action: AMM Swap (0.30% Fee)', `Pool: ${String(op.poolId).slice(0, 16)}…`, `Input Asset: ${op.assetIn === 'NILA' ? 'NILA' : op.assetIn.slice(0, 14) + '…'}`, `Input Amount: ${op.assetIn === 'NILA' ? formatNila(op.amountIn) + ' NILA' : op.amountIn}`, `Min Out: ${op.minAmountOut}`];
   }
-  return [`Action: ${op.kind}`, `Details: ${JSON.stringify(op).slice(0, 140)}`];
+  return [`Action: ${op.kind}`, `Details: ${JSON.stringify(op)}`];
 }
 
 function renderApprovalCard() {
   const req = state.pendingApproval;
   const p = req.params || {};
   const isPub = req.method === 'publishEdition';
+  const isSocialConnect = req.method === 'connectSocial';
+  const isConnect = req.method === 'connect' || isSocialConnect;
+  const isSocialSign = req.method === 'signSocialChallenge';
 
-  const summaryItems = isPub ? [
+  const summaryItems = isConnect ? [isSocialConnect ? 'Share this public Dhana address with Vrindarashtra.' : 'Share the active public address and its on-chain balance with this site.', req.address] : isSocialSign ? [
+    p.challenge.purpose === 'link' ? 'Link this wallet to an existing Vrindarashtra profile.' : 'Sign in to your linked Vrindarashtra profile.',
+    req.address,
+    p.challenge.account,
+    'Free authorization. No transfer or blockchain transaction.',
+  ].filter(Boolean) : isPub ? [
     `Action: Publish Satya Edition & Record on Mantra v3`,
     `Title: ${p.title || 'Untitled'}`,
     `Metadata SHA-256: ${(p.metadataSha256 || '').slice(0, 22)}…`,
@@ -755,7 +924,7 @@ function renderApprovalCard() {
     state.approvalProgress = '';
     if (globalThis.chrome?.runtime?.id) {
       await chrome.runtime.sendMessage({ type: 'dhana-approval-result', requestId: req.requestId, ...payload }).catch(() => {});
-      if (new URLSearchParams(location.search).get('approve') === '1') {
+      if (new URLSearchParams(location.search).get('approve') === req.requestId) {
         window.close();
         return;
       }
@@ -764,7 +933,8 @@ function renderApprovalCard() {
   };
 
   return h('div', { className: 'card' },
-    h('strong', {}, `Signature Request from ${req.origin || 'dApp'}`),
+    h('h2', {}, isConnect ? 'Connect site' : 'Review site request'),
+    h('p', { className: 'mono' }, req.origin),
     h('div', { className: 'list' }, ...summaryItems.map(line => h('div', { className: 'item mono' }, line))),
     state.approvalProgress && h('p', { className: 'muted' }, state.approvalProgress),
     h('div', { className: 'row' },
@@ -773,48 +943,104 @@ function renderApprovalCard() {
         disabled: state.busy ? 'true' : null,
         onClick: async () => {
           state.busy = true;
-          state.approvalProgress = 'Fetching chain state…';
+          state.approvalProgress = isSocialSign || isSocialConnect ? 'Authorizing Vrindarashtra…' : 'Fetching chain state…';
           render();
           try {
+            if (currentWallet().address !== req.address) throw new Error('Switch to the account that received this request.');
+            const active = await chrome.runtime.sendMessage({ type: 'dhana-approval-ping', requestId: req.requestId });
+            if (!active?.ok) throw new Error('The site request expired. Return to the site and try again.');
             let result;
-            if (isPub) {
+            if (isConnect) {
+              if (isSocialConnect) {
+                result = { address: req.address };
+              } else {
+                assertNetwork(await apiGet('/v1/status'), state.rpcUrl, state.customPin);
+                result = await apiGet('/v1/account?address=' + encodeURIComponent(req.address));
+              }
+              const { connections = {} } = await store.localGet(['connections']);
+              connections[req.origin] = { address: req.address };
+              await store.localSet({ connections });
+              state.connections = connections;
+            } else if (isSocialSign) {
+              const message = socialMessage(p.challenge, req.origin, req.address);
+              const wallet = currentWallet();
+              const signatures = hybridSign(wallet, new TextEncoder().encode(SOCIAL_DOMAIN + '\0' + message));
+              result = { address: wallet.address, keys: wallet.keys, signatures };
+            } else if (isPub) {
               const status = await apiGet('/v1/status');
               const acc = await apiGet(`/v1/account?address=${encodeURIComponent(state.wallet.address)}`);
               let nonce = BigInt(acc.nonce || '0') + 1n;
-              const rawBytes = base64ToBytes(p.sourceBytesBase64);
+              let sourceBase64 = p.sourceBytesBase64 || '';
+              if (!sourceBase64 && p.hasLargeSource && globalThis.chrome?.runtime?.id) {
+                const total = Number(p.sourceBase64Length || 0);
+                const chunkLen = 4 * 1024 * 1024;
+                const parts = [];
+                for (let offset = 0; offset < total; offset += chunkLen) {
+                  state.approvalProgress = `Reading edition stream (${Math.min(100, Math.round((offset / Math.max(1, total)) * 100))}%)…`;
+                  render();
+                  const part = await chrome.runtime.sendMessage({
+                    type: 'dhana-approval-source-chunk',
+                    requestId: req.requestId,
+                    offset,
+                    length: chunkLen,
+                  });
+                  if (!part?.ok || typeof part.chunk !== 'string') {
+                    throw new Error('The site request expired. Return to the site and try again.');
+                  }
+                  parts.push(part.chunk);
+                }
+                sourceBase64 = parts.join('');
+              }
+              const rawBytes = base64ToBytes(sourceBase64);
               const prepared = prepareEdition(rawBytes, {
                 title: p.title,
                 author: p.author || '',
                 coverSha256: p.coverSha256 || null,
                 legacyId: null,
               });
+              let currentHeight = BigInt(status.height);
               state.approvalProgress = `Opening edition (${prepared.chunks.length} chunk(s))…`;
               render();
-              const openR = await broadcastOperation({ kind: 'edition-open', manifest: prepared.manifest }, { status, nonce: nonce++, skipRefresh: true });
+              const openR = await broadcastOperation({ kind: 'edition-open', manifest: prepared.manifest }, { status, nonce: nonce++, height: currentHeight, skipRefresh: true });
+              if (openR.height) currentHeight = BigInt(openR.height);
               const editionId = openR.edition;
-              for (let i = 0; i < prepared.chunks.length; i++) {
-                state.approvalProgress = `Uploading chunk ${i + 1} / ${prepared.chunks.length}…`;
+              const batchSize = 8;
+              for (let i = 0; i < prepared.chunks.length; i += batchSize) {
+                const end = Math.min(i + batchSize, prepared.chunks.length);
+                state.approvalProgress = `Uploading chunks ${i + 1}–${end} / ${prepared.chunks.length} (block #${currentHeight})…`;
                 render();
-                await broadcastOperation({
-                  kind: 'edition-chunk',
-                  edition: editionId,
-                  index: String(i),
-                  data: bytesToBase64(prepared.chunks[i]),
-                }, { status, nonce: nonce++, skipRefresh: true });
+                if (globalThis.chrome?.runtime?.id) {
+                  chrome.runtime.sendMessage({ type: 'dhana-approval-ping', requestId: req.requestId }).catch(() => {});
+                }
+                const ids = [];
+                for (let j = i; j < end; j++) {
+                  ids.push(await postOperation({
+                    kind: 'edition-chunk',
+                    edition: editionId,
+                    index: String(j),
+                    data: bytesToBase64(prepared.chunks[j]),
+                  }, { status, nonce: nonce++, height: currentHeight }));
+                }
+                const receipts = await Promise.all(ids.map(id => waitReceipt(id, { skipRefresh: true })));
+                for (const r of receipts) {
+                  if (r.height && BigInt(r.height) > currentHeight) currentHeight = BigInt(r.height);
+                }
               }
               state.approvalProgress = 'Sealing on-chain edition…';
               render();
-              const sealR = await broadcastOperation({ kind: 'edition-seal', edition: editionId }, { status, nonce: nonce++, skipRefresh: true });
+              const sealR = await broadcastOperation({ kind: 'edition-seal', edition: editionId }, { status, nonce: nonce++, height: currentHeight, skipRefresh: true });
+              if (sealR.height) currentHeight = BigInt(sealR.height);
               state.approvalProgress = 'Publishing Satya verification record…';
               render();
+              const metadataSha256 = '0x' + String(p.metadataSha256 || '').replace(/^0x/, '').toLowerCase();
               const pubR = await broadcastOperation({
                 kind: 'satya-publish',
                 edition: editionId,
-                metadataSha256: p.metadataSha256,
+                metadataSha256,
                 sourceUri: p.sourceUri,
                 metadataUri: p.metadataUri,
                 mintNft: p.mintNft !== false,
-              }, { status, nonce: nonce++, skipRefresh: false });
+              }, { status, nonce: nonce++, height: currentHeight, skipRefresh: false });
               result = {
                 editionId,
                 openHeight: openR.height,
@@ -830,7 +1056,7 @@ function renderApprovalCard() {
               result = await broadcastOperation(p.operation);
             }
             await finishApproval({ ok: true, result });
-            setNotice('ok', 'Request signed & finalized!');
+            setNotice('ok', isConnect ? 'Site connected.' : 'Request signed and finalized.');
           } catch (err) {
             await finishApproval({ ok: false, error: err.message });
           } finally {
@@ -838,7 +1064,7 @@ function renderApprovalCard() {
             render();
           }
         },
-      }, state.busy ? 'Signing…' : 'Approve & Sign'),
+      }, state.busy ? 'Working…' : isConnect ? 'Connect account' : 'Approve and sign'),
       h('button', {
         className: 'btn btn-sec',
         disabled: state.busy ? 'true' : null,
@@ -887,86 +1113,73 @@ function describeTx(tx) {
   return tx.kind || 'transaction';
 }
 
+function renderActivity(entries) {
+  return h('ul', { className: 'activity-list' }, ...entries.map(tx => {
+    const outgoing = tx.sender === state.wallet.address;
+    return h('li', { className: 'activity-row' },
+      h('div', { className: 'activity-icon' + (outgoing ? ' outgoing' : ''), 'aria-hidden': 'true' }, outgoing ? '↗' : '↙'),
+      h('div', { className: 'activity-main' }, h('strong', {}, describeTx(tx)),
+        h('span', { className: 'muted mono' }, shortAddress(tx.id))),
+      h('span', { className: 'tx-status' + (tx.pending ? ' pending' : tx.ok ? ' complete' : ' failed') },
+        tx.pending ? 'Submitted' : tx.ok ? 'Finalized' : 'Failed'),
+      action('Copy ID', async () => { await navigator.clipboard.writeText(tx.id); setNotice('ok', 'Transaction ID copied.'); },
+        { className: 'btn btn-quiet tx-copy', 'aria-label': 'Copy transaction ID' }));
+  }));
+}
+
 function renderHistoryTab() {
-  const card = h('div', { className: 'card' },
-    h('div', { className: 'row', style: 'justify-content:space-between;' },
-      h('strong', {}, `Transaction History (${state.history.length})`),
-      h('button', {
-        className: 'btn btn-sec btn-sm',
-        style: 'flex:0;',
-        onClick: async () => { state.busy = true; render(); await refreshChain(); state.busy = false; render(); },
-      }, 'Refresh')
-    )
-  );
-  if (!state.history.length) {
-    card.append(h('p', { className: 'muted' }, 'No on-chain transactions found for this निल१ address yet.'));
-    return [card];
-  }
-  const list = h('div', { className: 'list' });
-  for (const tx of state.history) {
-    list.append(h('div', {
-      className: 'item',
-      title: 'Click to copy Tx ID',
-      style: 'cursor:pointer;',
-      onClick: async () => {
-        await navigator.clipboard.writeText(tx.id);
-        setNotice('ok', `Copied Tx ID ${tx.id.slice(0, 14)}…`);
-      },
-    },
-      h('div', { className: 'row', style: 'justify-content:space-between;' },
-        h('strong', { style: `color:${tx.ok ? 'var(--gold)' : 'var(--err)'};` }, describeTx(tx)),
-        h('span', { className: 'muted' }, `#${Number(tx.height).toLocaleString('en-US')}`)
-      ),
-      h('div', { className: 'muted mono' }, `Tx: ${tx.id.slice(0, 22)}… · ${tx.ok ? 'Finalized' : (tx.code || 'Failed')}`)
-    ));
-  }
-  card.append(list);
-  return [card];
+  const addr = state.wallet.address;
+  const pending = state.pending.filter(tx => tx.sender === addr && tx.network === state.nodeStatus?.network)
+    .map(tx => ({ ...tx, kind: 'send', pending: true }));
+  const search = state.historySearch.trim().toLowerCase();
+  const entries = [...pending, ...state.history].filter(tx =>
+    (state.historyFilter === 'all' || (state.historyFilter === 'pending' && tx.pending) ||
+      (state.historyFilter === 'sent' && tx.sender === addr) || (state.historyFilter === 'received' && tx.sender !== addr)) &&
+    (!search || [tx.id, tx.sender, tx.to, tx.kind].some(value => value?.toLowerCase?.().includes(search))));
+  const input = h('input', { type: 'search', value: state.historySearch, placeholder: 'Transaction ID or address', 'aria-label': 'Search activity' });
+  const filter = h('select', { 'aria-label': 'Filter activity', onChange: event => { state.historyFilter = event.target.value; render(); } },
+    ...[['all','All activity'],['sent','Sent'],['received','Received'],['pending','Submitted']].map(([id, label]) =>
+      h('option', { value: id, selected: id === state.historyFilter ? 'true' : null }, label)));
+  const form = h('form', { className: 'history-toolbar', onSubmit: event => {
+    event.preventDefault(); state.historySearch = input.value; render();
+  } }, input, filter, h('button', { type: 'submit', className: 'btn btn-sec' }, 'Search'));
+  return [h('section', { className: 'card' },
+    h('div', { className: 'section-head' }, h('h2', {}, 'Activity'),
+      action('Refresh', async () => { await refreshChain(); render(); }, { className: 'btn btn-quiet' })),
+    form, entries.length ? renderActivity(entries) : h('p', { className: 'empty muted' }, 'No transactions match this view.'))];
 }
 
 function render() {
   app.replaceChildren();
   const wrap = h('div', { className: 'wrap' }, renderHeader());
-
-  if (state.notice) {
-    wrap.append(h('div', { className: `status ${state.notice.type}` }, state.notice.text));
-  }
-
-  if (!state.wallet) {
-    wrap.append(renderOnboarding());
-  } else if (state.pendingApproval) {
-    wrap.append(renderApprovalCard());
-  } else {
-    const nav = h('div', { className: 'tabs' },
-      ...[
-        ['wallet', 'Wallet'],
-        ['history', 'History'],
-        ['nfts', 'NFTs'],
-        ['claim', 'Claim 0x'],
-        ['rta', 'Ṛta'],
-      ].map(([id, label]) =>
-        h('button', {
-          className: `tab ${state.tab === id ? 'active' : ''}`,
-          onClick: () => {
-            state.tab = id; state.notice = null;
-            sessionSet({ [TAB_SESSION_KEY]: id });
-            render();
-          },
-        }, label)
-      )
-    );
+  if (state.notice) wrap.append(h('div', { className: `status ${state.notice.type}`, role: 'status' }, state.notice.text));
+  if (state.wallet && state.connectionError) wrap.append(h('div', { className: 'status err', role: 'status' },
+    'Node check failed. ' + state.connectionError));
+  if (state.panel === 'accounts') wrap.append(renderAccounts());
+  else if (state.panel === 'add') wrap.append(renderOnboarding({ add: true }));
+  else if (!state.wallet || (!state.busy && state.expiresAt <= Date.now())) wrap.append(renderOnboarding());
+  else if (state.pendingApproval) wrap.append(renderApprovalCard());
+  else {
+    const nav = h('nav', { className: 'tabs', 'aria-label': 'Wallet navigation' }, ...[
+      ['wallet','Overview'], ['history','Activity'], ['nfts','Collectibles'], ['rta','Ṛta'], ['settings','Settings'],
+    ].map(([id, label]) => action(label, () => changeTab(id),
+      { className: 'tab' + (state.tab === id ? ' active' : ''), 'aria-current': state.tab === id ? 'page' : null })));
     wrap.append(nav);
-    if (state.tab === 'wallet') wrap.append(...renderWalletTab());
-    else if (state.tab === 'history') wrap.append(...renderHistoryTab());
-    else if (state.tab === 'nfts') wrap.append(...renderNftsTab());
-    else if (state.tab === 'claim') wrap.append(...renderClaimTab());
-    else wrap.append(...renderRtaTab());
+    const view = state.panel === 'send' ? [renderTransfer()] : state.panel === 'review' ? [renderReview()] :
+      state.panel === 'receive' ? [renderReceive()] : state.panel === 'contacts' ? [
+        h('div', { className: 'section-head' }, h('h2', {}, 'Contacts'), action('Done', () => { state.panel = null; render(); })),
+        renderContactsCard()
+      ] : state.tab === 'wallet' ? renderWalletTab() : state.tab === 'history' ? renderHistoryTab() : state.tab === 'nfts' ? renderNftsTab() :
+      state.tab === 'claim' ? renderClaimTab() : state.tab === 'settings' ? renderSettings() : renderRtaTab();
+    wrap.append(...view);
   }
-
   app.append(wrap);
 }
 
-loadStorage().then(render);
+loadStorage().then(render).catch(error => setNotice('err', error.message));
 setInterval(() => {
-  if (state.wallet && !state.busy) void refreshChain({ poll: true });
-}, 10_000);
+  if (!state.wallet) return;
+  if (!state.busy && state.expiresAt <= Date.now()) { void lockWallet(); return; }
+  if (state.busy) touchSession();
+  if (!state.busy && !state.panel && !state.pendingApproval) void refreshChain({ poll: true });
+}, 5000);

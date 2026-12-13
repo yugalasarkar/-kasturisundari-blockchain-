@@ -7,12 +7,34 @@ script.onload = () => script.remove();
 window.addEventListener('message', event => {
   if (event.source !== window || event.data?.source !== 'dhana-inpage') return;
   const { id, method, params } = event.data;
-  chrome.runtime.sendMessage({ type: 'dhana-rpc', method, params }, response => {
+  try {
+    const port = chrome.runtime.connect({ name: 'dhana-rpc' });
+    let settled = false;
+    const reply = (response, errMsg) => {
+      if (settled) return;
+      settled = true;
+      window.postMessage({
+        source: 'dhana-content',
+        id,
+        result: response?.result,
+        error: errMsg || response?.error,
+      }, '*');
+      try { port.disconnect(); } catch {}
+    };
+    port.onMessage.addListener(response => {
+      if (response?.keepalive) return;
+      reply(response, null);
+    });
+    port.onDisconnect.addListener(() => {
+      const err = chrome.runtime.lastError?.message || 'Dhana Wallet connection closed';
+      reply(null, err);
+    });
+    port.postMessage({ type: 'dhana-rpc', method, params });
+  } catch (err) {
     window.postMessage({
       source: 'dhana-content',
       id,
-      result: response?.result,
-      error: chrome.runtime.lastError?.message || response?.error,
+      error: err?.message || 'Extension context invalidated. Reload page.',
     }, '*');
-  });
+  }
 });

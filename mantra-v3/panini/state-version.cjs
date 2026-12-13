@@ -9,6 +9,7 @@ const VERSIONS = new Map([
   ['2', { domain: 'Mantra/state/v2', sections: ['satyaEditions','satyaRecords'] }],
   ['3', { domain: 'Mantra/state/v3', sections: ['satyaEditions','satyaRecords','satyaNfts','satyaPublisher','validatorEscrow','legacyPending','rta'] }],
   ['4', { domain: 'Mantra/state/v4', sections: ['satyaEditions','satyaRecords','satyaNfts','satyaPublisher','validatorEscrow','legacyPending','rta','nftListings','dexTokens','dexPools'] }],
+  ['5', { domain: 'Mantra/state/v5', sections: ['satyaEditions','satyaRecords','satyaNfts','satyaPublisher','validatorEscrow','legacyPending','rta','nftListings','dexTokens','dexPools','vrAnchors'] }],
 ]);
 
 function stateCodec(version) {
@@ -30,10 +31,13 @@ function snapshotFields(snapshot) {
   return { version, core: snapshot.core, sections: snapshot.sections };
 }
 
-function stateCommitment(version, core, sections) {
+function stateCommitment(version, core, sections, accountRoots) {
   const codec = stateCodec(version);
   const state = version === '1' ? core : { version, core, sections };
-  return { state, root: digest(codec.domain, state) };
+  if (version !== '5') return { state, root: digest(codec.domain, state) };
+  requireRule(accountRoots, 'STATE_ACCOUNT_ROOTS');
+  const { balances, nonces, ...headerCore } = core;
+  return { state, root: digest(codec.domain, { version, core: headerCore, sections, accountRoots }) };
 }
 
 function satyaRecords(rows) {

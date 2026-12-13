@@ -9,6 +9,8 @@ RUN npm ci --omit=dev --ignore-scripts
 COPY panini ./panini
 COPY migration ./migration
 COPY scripts ./scripts
+COPY config ./config
+RUN rm -f panini/observer-peers.json
 COPY docker-observer/docker-entrypoint.sh /usr/local/bin/mantra-observer-entrypoint.sh
 RUN chmod +x /usr/local/bin/mantra-observer-entrypoint.sh && mkdir -p /data /bootstrap && chmod 700 /data
 

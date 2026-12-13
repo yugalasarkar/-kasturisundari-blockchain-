@@ -1,6 +1,7 @@
 'use strict';
 
 const { DatabaseSync } = require('node:sqlite');
+const { Ledger } = require('./ledger.cjs');
 const { NativeChain, blockId, validateActivation, MAX_COMMANDS, MAX_BYTES } = require('./continuation.cjs');
 const { approve, authenticate } = require('./wallet.cjs');
 const { ACCOUNT, CONTRACT, HASH, canonical, exactKeys, requireRule, uint } = require('./format.cjs');
@@ -16,11 +17,11 @@ function nativeId(block) {
 }
 
 class NodeStore {
-  constructor(file, journal, trustedKeys, editionSeed) {
+  constructor(file, journal, trustedKeys, editionSeed, release) {
     exactKeys(journal, ['activation', 'blocks']);
     validateActivation(journal.activation);
     requireRule(Array.isArray(journal.blocks) && journal.blocks.length <= 1000, 'BOOTSTRAP_SIZE');
-    this.chain = new NativeChain(journal.activation, trustedKeys);
+    this.chain = new NativeChain(journal.activation, trustedKeys, new Map(), release);
     this.database = new DatabaseSync(file);
     try {
       this.database.exec(`
@@ -107,7 +108,7 @@ class NodeStore {
             requireRule(row && row.hash === nativeId(committed.block), 'DB_BOOTSTRAP_MISMATCH');
           }
           const cp = this.statements.getCheckpoint.get();
-          if (cp && cp.binding === binding && BigInt(cp.height) >= this.chain.height) {
+          if (cp && cp.binding === binding && BigInt(cp.height) > this.chain.height && this.checkCheckpoint(cp)) {
             this.chain.ledger = Ledger.restore(JSON.parse(cp.state), cp.root);
             this.chain.ledger.network = this.chain.plan.network;
             this.chain.height = BigInt(cp.height);
@@ -174,10 +175,38 @@ class NodeStore {
       this.database.exec('COMMIT');
       return result;
     } catch (error) {
-      this.database.exec('ROLLBACK');
+      // SQLite may already have undone the transaction on a full disk.
+      try { if (this.database.isTransaction) this.database.exec('ROLLBACK'); } catch {}
       Object.assign(this.chain, { height, parent, ledger, emptyRoot: null, emptyVersion: null });
       throw error;
     }
+  }
+
+  checkCheckpoint(cp) {
+    const row = this.statements.block.get(numbered(cp.height));
+    if (!row || row.hash !== cp.parent) return false;
+    const { block, certificate } = JSON.parse(row.record);
+    const header = block.header;
+    requireRule(header.height === cp.height && header.root === cp.root &&
+      header.version === (JSON.parse(cp.state).version ?? '1') &&
+      '0x' + this.chain.verifyHeader(header, certificate) === cp.parent, 'DB_CHECKPOINT_CERTIFICATE');
+    const release = this.chain.release;
+    if (release && BigInt(release.anchorHeight) > this.chain.height && BigInt(release.anchorHeight) <= BigInt(cp.height)) {
+      const anchor = this.statements.block.get(numbered(release.anchorHeight));
+      requireRule(anchor && anchor.hash === release.anchorHash, 'RELEASE_ANCHOR');
+      const signedAnchor = JSON.parse(anchor.record);
+      requireRule(signedAnchor.block.header.height === release.anchorHeight &&
+        '0x' + this.chain.verifyHeader(signedAnchor.block.header, signedAnchor.certificate) === release.anchorHash, 'RELEASE_ANCHOR');
+    }
+    if (header.version === '5' || release && BigInt(release.height) <= BigInt(cp.height)) {
+      requireRule(release, 'RELEASE_REQUIRED');
+      const row = this.statements.block.get(numbered(release.height));
+      requireRule(row, 'RELEASE_REQUIRED');
+      const signed = JSON.parse(row.record);
+      requireRule(signed.block.header.height === release.height && signed.block.header.release === release.id &&
+        '0x' + this.chain.verifyHeader(signed.block.header, signed.certificate) === row.hash, 'RELEASE_REQUIRED');
+    }
+    return true;
   }
 
   saveCheckpoint() {
@@ -234,7 +263,7 @@ class NodeStore {
     this.refresh();
     const { height, parent, ledger, plan, policy } = this.chain;
     return { network: plan.network, mode: policy.mode, threshold: policy.threshold, version: ledger.version,
-      height: height.toString(), hash: parent, root: ledger.commitment().root };
+      height: height.toString(), hash: parent, root: ledger.commitment(true).root };
   }
 
   satyaRecords() {

@@ -1,10 +1,11 @@
 {
   "name": "mantra-wallet-extension",
-  "version": "1.0.0",
+  "version": "1.2.3",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && node scripts/pack.mjs"
+    "build": "vite build && node scripts/pack.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "@noble/ciphers": "^2.1.1",

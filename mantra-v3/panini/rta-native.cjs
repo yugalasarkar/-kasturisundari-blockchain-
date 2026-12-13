@@ -4,6 +4,23 @@ const { isHexString } = require('ethers');
 const { ACCOUNT, HASH, MAX_LOCKED, MAX_VALUE, checked, exactKeys, requireRule, uint } = require('./format.cjs');
 const { EPOCH_BLOCKS, emissionSchedule, miningWindow, nativeChallenge, verifyWork } = require('../migration/rta.cjs');
 const { YEAR_BLOCKS } = require('../scripts/chain.cjs');
+const { ayanaFromSaura } = require('./vr-time.cjs');
+
+function rtaSeasonFromAnchor(ledger) {
+  if (ledger.version !== '5') return null;
+  const anchor = ledger.latestVrAnchor?.();
+  if (!anchor?.seal) return null;
+  const s = anchor.seal;
+  return {
+    vrYear: s.vrYear,
+    solarMasa: s.solarMasa,
+    ritu: s.ritu,
+    ayana: ayanaFromSaura(s.solarMasa),
+    tithi: s.tithi,
+    nakshatra: s.nakshatra,
+    sealSha256: s.sealSha256,
+  };
+}
 
 const UINT64 = (1n << 64n) - 1n;
 const MAX_CORPORA = 64;
@@ -245,7 +262,10 @@ function applyRtaOperation(ledger, sender, op, height, parentHash) {
     rta.epochs.set(epKey, ep);
     const nextLock = BigInt(ep.activeEnd) > BigInt(miner.lockUntil) ? ep.activeEnd : miner.lockUntil;
     rta.miners.set(sender, { ...miner, lockUntil: nextLock });
-    return { rtaEpoch: epKey, participants: String(ep.participants.length) };
+    const season = rtaSeasonFromAnchor(ledger);
+    return season
+      ? { rtaEpoch: epKey, participants: String(ep.participants.length), vrSeason: season }
+      : { rtaEpoch: epKey, participants: String(ep.participants.length) };
   }
 
   if (op.kind === 'rta-claim') {
@@ -288,7 +308,10 @@ function applyRtaOperation(ledger, sender, op, height, parentHash) {
       rta.minedPaid = (BigInt(rta.minedPaid) + payout).toString();
       ledger.balances.set(sender, checked(ledger.balance(sender) + payout, MAX_LOCKED));
     }
-    return { rtaClaimed: payout.toString(), rtaEpoch: op.epoch };
+    const season = rtaSeasonFromAnchor(ledger);
+    return season
+      ? { rtaClaimed: payout.toString(), rtaEpoch: op.epoch, vrSeason: season }
+      : { rtaClaimed: payout.toString(), rtaEpoch: op.epoch };
   }
 
   requireRule(false, 'OPERATION');
@@ -299,6 +322,7 @@ module.exports = {
   restoreRtaState,
   serializeRtaState,
   applyRtaOperation,
+  rtaSeasonFromAnchor,
   corpusAt,
   EPOCH_BLOCKS,
 };

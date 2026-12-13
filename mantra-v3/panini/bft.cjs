@@ -8,7 +8,7 @@ const { PHASES, voteSubject, roundNumber, checkVote, verifyVotes } = require('./
 const MAX_FUTURE_ROUNDS = 16;
 
 class Consensus {
-  constructor(store, wallet, timeout) {
+  constructor(store, wallet, timeout, emptyPeriod = 0) {
     this.store = store;
     this.chain = store.chain;
     this.wallet = wallet;
@@ -17,6 +17,7 @@ class Consensus {
     requireRule(this.chain.plan.consensus === 'bft-v1' && this.policy.identities.has(wallet.address), 'CONSENSUS_POLICY');
     this.members = [...this.policy.identities.keys()].sort();
     this.timeout = timeout;
+    this.emptyPeriod = emptyPeriod;
     this.reset();
   }
 
@@ -29,7 +30,8 @@ class Consensus {
       height: this.height, round: 0, locked: null, valid: null, outbox: [],
     };
     this.step = 'proposal';
-    this.deadline = this.clock();
+    this.emptyAt = performance.now() + this.emptyPeriod;
+    this.deadline = Math.max(this.clock(), this.emptyAt + this.timeout);
     for (const event of this.state.outbox) this.receive(event);
     for (const phase of ['precommit','prevote']) {
       if (this.state.outbox.some(message => message.phase === phase && message.round === String(this.state.round))) {
@@ -114,7 +116,7 @@ class Consensus {
     for (const key of this.messages.keys()) if (key < round - MAX_FUTURE_ROUNDS) this.messages.delete(key);
     this.persist();
     this.step = 'proposal';
-    this.deadline = this.clock();
+    this.deadline = Math.max(this.clock(), this.emptyAt + this.timeout);
   }
 
   tick() {
@@ -141,8 +143,11 @@ class Consensus {
     const bucket = this.bucket(round);
     if (this.step === 'proposal' && this.proposer(round) === this.wallet.address && !bucket.proposal) {
       const valid = this.state.valid;
-      const block = valid ? valid.block : this.chain.propose(this.store.pendingInputs());
-      this.emit('proposal', blockId(block.header), { block, validRound: valid?.round ?? null, proof: valid?.proof ?? null });
+      const pending = valid ? null : this.store.pendingInputs();
+      if (valid || pending.length || performance.now() >= this.emptyAt) {
+        const block = valid ? valid.block : this.chain.propose(pending);
+        this.emit('proposal', blockId(block.header), { block, validRound: valid?.round ?? null, proof: valid?.proof ?? null });
+      }
     }
 
     const proposed = bucket.proposal;

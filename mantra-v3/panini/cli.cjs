@@ -6,8 +6,9 @@ const { Contract, ContractFactory, JsonRpcProvider, keccak256 } = require('ether
 const { artifact } = require('../scripts/chain.cjs');
 const { ACCOUNT, canonical, digest, uint } = require('./format.cjs');
 const { compile } = require('./language.cjs');
-const { createWallet, loadWallet, passphrase, saveWallet, seal } = require('./wallet.cjs');
+const { approve, createWallet, loadWallet, passphrase, saveWallet, seal } = require('./wallet.cjs');
 const { verifyJournal } = require('./continuation.cjs');
+const { checkRelease, releaseHashes } = require('./upgrade-release.cjs');
 const { createConfig, configShape, labIdentity, networkId, replay } = require('./anchor.cjs');
 
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -29,16 +30,33 @@ async function main() {
     config: { type: 'string' }, rpc: { type: 'string' }, out: { type: 'string' }, op: { type: 'string' },
     nonce: { type: 'string' }, 'valid-through': { type: 'string' }, envelope: { type: 'string' }, journal: { type: 'string' }, policy: { type: 'string' }, through: { type: 'string' },
     recipient: { type: 'string' }, amount: { type: 'string' }, sender: { type: 'string', default: '0' },
+    manifest: { type: 'string' }, 'upgrade-release': { type: 'string' },
+    'language-version': { type: 'string', default: '1' },
   } });
   const need = (...names) => {
     for (const name of names) if (!values[name]) throw new Error('missing --' + name);
   };
   if (action === 'compile') {
     need('source');
+    const languageVersion = values['language-version'];
+    if (!['1','2'].includes(languageVersion)) throw Error('LANGUAGE_VERSION');
     const source = readFileSync(values.source, 'utf8');
-    const compiled = compile(source);
-    output({ contract: compiled.name, sourceHash: digest('KasturiChain/सूत्र/source/v1', source),
-      entries: Array.from(compiled.rules, ([name, rule]) => ({ name, params: Array.from(rule.params) })) });
+    const compiled = compile(source, { vrBuiltins: languageVersion === '2' });
+    output({ contract: compiled.name, languageVersion, sourceHash: digest('KasturiChain/सूत्र/source/v1', source),
+      entries: Array.from(compiled.rules, ([name, rule]) => ({ name, params: Array.from(rule.params), statements: rule.statements.length })) });
+    return;
+  }
+  if (action === 'release-hashes') {
+    output(releaseHashes());
+    return;
+  }
+  if (action === 'release-approve') {
+    need('manifest', 'key', 'passphrase-file', 'out');
+    const manifest = json(values.manifest);
+    const checked = checkRelease({ manifest, certificate: [] }, manifest.network, 0n);
+    const wallet = loadWallet(values.key, passphrase(values['passphrase-file']));
+    save(values.out, approve(wallet, 'PROTOCOL_RELEASE', checked.id));
+    output({ release: checked.id, member: wallet.address });
     return;
   }
   if (action === 'wallet') {
@@ -51,7 +69,7 @@ async function main() {
   }
   if (action === 'native-verify') {
     need('journal', 'policy');
-    const result = verifyJournal(json(values.journal), json(values.policy));
+    const result = verifyJournal(json(values.journal), json(values.policy), values['upgrade-release'] && json(values['upgrade-release']));
     if (values.out) save(values.out, result);
     output(result);
     return;
@@ -62,7 +80,7 @@ async function main() {
     if (values.journal) need('policy');
     const wallet = loadWallet(values.key, passphrase(values['passphrase-file']));
     const network = values.journal
-      ? verifyJournal(json(values.journal), json(values.policy)).activation.network
+      ? verifyJournal(json(values.journal), json(values.policy), values['upgrade-release'] && json(values['upgrade-release'])).activation.network
       : networkId(json(values.config));
     const body = { version: '1', network, sender: wallet.address,
       nonce: values.nonce, validThrough: values['valid-through'], operation: json(values.op) };
@@ -71,7 +89,7 @@ async function main() {
     return;
   }
   if (!['provision', 'lock', 'relay', 'sync', 'close'].includes(action)) {
-    throw new Error('commands: compile, wallet, sign, provision, lock, relay, close, sync, native-verify');
+    throw new Error('commands: compile, wallet, sign, provision, lock, relay, close, sync, native-verify, release-hashes, release-approve');
   }
 
   const rpc = labProvider(values.rpc);

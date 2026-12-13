@@ -3,7 +3,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha3_256 } from '@noble/hashes/sha3.js';
 import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { gcm } from '@noble/ciphers/aes.js';
-import { HDNodeWallet, Mnemonic, Wallet, formatUnits, parseUnits } from 'ethers';
+import { formatUnits, parseUnits } from 'ethers';
 
 export const ACCOUNT_RE = /^निल१[0-9a-f]{64}$/u;
 export const KEYSTORE_DOMAIN = 'KasturiChain/सूत्र/keystore/v1';
@@ -172,24 +172,25 @@ export async function decryptKeystore(entry, passphrase) {
 }
 
 export function sealTransaction(wallet, body) {
-  const { edSeed, mlSecretKey } = validateWalletObject(wallet);
   const msg = concatBytes(encodeUtf8(SIGNING_DOMAIN + '\0'), encodeUtf8(canonical(body)));
-  const edSig = ed25519.sign(msg, edSeed);
-  const mlSig = ml_dsa65.sign(msg, mlSecretKey);
-  const envelope = canonical({
-    body,
-    keys: wallet.keys,
-    signatures: {
-      ed25519: bytesToBase64(edSig),
-      'ml-dsa-65': bytesToBase64(mlSig),
-    },
-  });
+  const envelope = canonical({ body, keys: wallet.keys, signatures: hybridSign(wallet, msg) });
   return encodeUtf8(envelope);
 }
 
+export function hybridSign(wallet, message) {
+  const { edSeed, mlSecretKey } = validateWalletObject(wallet);
+  try {
+    return {
+      ed25519: bytesToBase64(ed25519.sign(message, edSeed)),
+      'ml-dsa-65': bytesToBase64(ml_dsa65.sign(message, mlSecretKey)),
+    };
+  } finally {
+    edSeed.fill(0);
+    mlSecretKey.fill(0);
+  }
+}
+
 export async function buildLegacyClaimTypedData(pending, network, nativeAddress) {
-  const legacyChecksum = new Wallet('0x' + '1'.repeat(64)).address; // unused; normalize via ethers if needed
-  void legacyChecksum;
   const domain = {
     name: 'KasturiChain Mantra Wallet Migration',
     version: '1',
@@ -211,52 +212,13 @@ export async function buildLegacyClaimTypedData(pending, network, nativeAddress)
   };
 }
 
-export async function signLegacyClaimWithPrivateKey(legacySecret, pending, network, nativeAddress) {
-  const clean = String(legacySecret || '').trim().replace(/^["']|["']$/g, '').replace(/[\s,;]+/g, ' ').trim();
-  if (!clean) throw new Error('Enter a 64-char private key (0x...) or 12/24-word recovery phrase.');
-  if (/^(0x)?[0-9a-f]{40}$/i.test(clean)) {
-    throw new Error('That is a public 0x address (40 hex chars), not a private key. Export "Show private key" (64 hex chars) from MetaMask or enter your 12-word phrase.');
-  }
-  const pendingSet = new Set((pending?.entries || []).map(([a]) => a.toLowerCase()));
-
-  let signer = null;
-  if (clean.includes(' ')) {
-    const mnemonic = Mnemonic.fromPhrase(clean.toLowerCase());
-    const acctNode = HDNodeWallet.fromMnemonic(mnemonic, "m/44'/60'/0'/0");
-    for (let i = 0; i < 20; i++) {
-      const candidate = acctNode.deriveChild(i);
-      if (!pendingSet.size || pendingSet.has(candidate.address.toLowerCase())) {
-        signer = candidate;
-        break;
-      }
-    }
-    if (!signer) {
-      const first = acctNode.deriveChild(0).address;
-      throw new Error(`Phrase derived ${first} (indices 0–19), which is not in Pending Accounts.`);
-    }
-  } else {
-    const hexKey = clean.startsWith('0x') || clean.startsWith('0X') ? '0x' + clean.slice(2) : clean;
-    if (!/^(0x)?[0-9a-f]{64}$/i.test(hexKey)) {
-      throw new Error('Invalid format: paste a 64-character hex private key (from MetaMask → Account details → Show private key) or a 12/24-word phrase separated by spaces.');
-    }
-    signer = new Wallet(hexKey);
-    if (pendingSet.size && !pendingSet.has(signer.address.toLowerCase())) {
-      throw new Error(`Key address ${signer.address} is not in Pending Accounts.`);
-    }
-  }
-
-  const typed = await buildLegacyClaimTypedData(pending, network, nativeAddress);
-  const message = typed.messageBuilder(signer.address);
-  const legacySignature = await signer.signTypedData(typed.domain, typed.types, message);
-  return { legacyAddress: signer.address.toLowerCase(), legacySignature };
-}
-
 export function formatNila(weiStr) {
   try {
     const raw = formatUnits(BigInt(weiStr || '0'), 18);
     const [whole, frac = ''] = raw.split('.');
-    const trimFrac = frac.replace(/0+$/, '').slice(0, 6);
-    return trimFrac ? `${Number(whole).toLocaleString('en-US')}.${trimFrac}` : Number(whole).toLocaleString('en-US');
+    const trimFrac = frac.replace(/0+$/, '');
+    const integer = BigInt(whole).toLocaleString('en-US');
+    return trimFrac ? `${integer}.${trimFrac}` : integer;
   } catch {
     return '0';
   }

@@ -14,6 +14,7 @@ const { validateEditionOperation } = require('./editions.cjs');
 const { validateRtaOperation } = require('./rta-native.cjs');
 const { validateCutoverOperation } = require('./legacy-cutover.cjs');
 const { MARKET_KINDS, DEX_KINDS, validateMarketDexOperation } = require('./market-dex.cjs');
+const { verifyVrSkySeal } = require('./vr-time.cjs');
 
 const UINT64 = (1n << 64n) - 1n;
 const ALG = Object.freeze({ ed25519: 64, 'ml-dsa-65': 3309 });
@@ -90,7 +91,10 @@ function operation(body) {
       typeof arg === 'boolean' || (typeof arg === 'string' && arg.length <= 78)), 'RULE_ARGUMENTS');
     uint(op.value);
   } else if (['edition-open','edition-chunk','edition-seal'].includes(op.kind)) {
-    validateEditionOperation(op);
+    validateEditionOperation(op, Boolean(op.manifest && Object.hasOwn(op.manifest, 'vrSeal')));
+  } else if (op.kind === 'vr-anchor') {
+    exactKeys(op, ['kind', 'seal']);
+    verifyVrSkySeal(op.seal);
   } else if (['rta-bond','rta-unbond','rta-submit','rta-claim','rta-corpus'].includes(op.kind)) {
     validateRtaOperation(op);
   } else if (['legacy-claim','satya-publish','nft-transfer'].includes(op.kind)) {
@@ -152,7 +156,7 @@ function authenticate(raw, network, height) {
 }
 
 function approvalMessage(phase, subject) {
-  requireRule(['ACTIVATE','BLOCK','BIND_WALLET','BFT_PROPOSAL','BFT_PREVOTE','BFT_PRECOMMIT'].includes(phase) &&
+  requireRule(['ACTIVATE','BLOCK','BIND_WALLET','BFT_PROPOSAL','BFT_PREVOTE','BFT_PRECOMMIT','PROTOCOL_RELEASE'].includes(phase) &&
     typeof subject === 'string' && HASH.test(subject), 'APPROVAL_DOMAIN');
   return Buffer.from('KasturiChain/सूत्र/quorum/v1\0' + phase + '\0' + subject, 'utf8');
 }

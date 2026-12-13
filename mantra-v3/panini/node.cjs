@@ -6,6 +6,8 @@ const { isIP } = require('node:net');
 const { once } = require('node:events');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
+const { statfsSync } = require('node:fs');
+const { dirname } = require('node:path');
 const { NodeStore, MAX_SYNC_BLOCKS } = require('./store.cjs');
 const { blockId } = require('./continuation.cjs');
 const { Consensus } = require('./bft.cjs');
@@ -15,6 +17,7 @@ const MAX_FETCH = 1_950_000;
 const MAX_VOTE = 265_000;
 const LOCAL = new Set(['127.0.0.1', '[::1]', 'localhost']);
 const UINT64 = (1n << 64n) - 1n;
+const DISK_RESERVE = 512 * 1024 * 1024;
 const TLS = { minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3', ecdhCurve: 'X25519MLKEM768', rejectUnauthorized: true };
 
 async function boundedBody(stream, maximum, code) {
@@ -77,9 +80,9 @@ async function getPeer(peer, route, signal, agent) {
   return JSON.parse((await boundedBody(response, MAX_FETCH, 'PEER_RESPONSE_SIZE')).toString('utf8'));
 }
 
-async function follow(store, peer, signal, agent) {
+async function follow(store, peer, signal, agent, announcement) {
   const local = store.status();
-  const remote = await getPeer(peer, '/v1/status', signal, agent);
+  const remote = announcement ?? await getPeer(peer, '/v1/status', signal, agent);
   requireRule(remote.network === local.network && remote.mode === local.mode, 'PEER_NETWORK');
   const height = uint(remote.height, UINT64);
   let current = BigInt(local.height);
@@ -104,28 +107,47 @@ async function follow(store, peer, signal, agent) {
   }
 }
 
-async function startNode({ database, journal, policy, operator, peer, validator, peers = [], roundTimeout = 1500, editionSeed, tls, listenBind, port = 0, period = 4000,
+async function followAny(store, upstreams, signal, agent) {
+  if (upstreams.length === 1) return follow(store, upstreams[0], signal, agent);
+  const local = store.status();
+  const replies = await Promise.allSettled(upstreams.map(async peer => {
+    const status = await getPeer(peer, '/v1/status', signal, agent);
+    requireRule(status.network === local.network && status.mode === local.mode, 'PEER_NETWORK');
+    return { peer, status, height: uint(status.height, UINT64) };
+  }));
+  const candidates = replies.filter(reply => reply.status === 'fulfilled').map(reply => reply.value)
+    .sort((a, b) => a.height === b.height ? 0 : a.height > b.height ? -1 : 1);
+  let lastError;
+  for (const { peer, status } of candidates) {
+    try { await follow(store, peer, signal, agent, status); return; }
+    catch (error) { lastError = error; }
+  }
+  throw lastError ?? new RuleError('PEERS_UNREACHABLE');
+}
+
+async function startNode({ database, journal, policy, operator, peer, validator, peers = [], roundTimeout = 1500, editionSeed, release, tls, listenBind, port = 0, period = 4000,
   empty = false, report = () => {} }) {
   requireRule(Number.isSafeInteger(port) && port >= 0 && port <= 65535, 'PORT');
   requireRule(Number.isSafeInteger(period) && period >= 100 && period <= 60_000, 'PERIOD');
   requireRule(Number.isSafeInteger(roundTimeout) && roundTimeout >= 150 && roundTimeout <= 60_000, 'BFT_TIMEOUT');
-  requireRule(!(operator && (peer || validator)) && !(validator && peer) &&
+  const observerPeers = Array.isArray(peer) ? peer : peer ? [peer] : [];
+  requireRule(!(operator && (observerPeers.length || validator)) && !(validator && observerPeers.length) &&
     (validator ? peers.length === 3 && new Set(peers).size === 3 : peers.length === 0), 'NODE_MODE');
   requireRule(!tls || (tls.key && tls.cert && tls.ca && isIP(tls.bind || '127.0.0.1')), 'TLS_CONFIGURATION');
   const role = validator ? 'validator' : operator ? 'producer' : 'observer';
   requireRule(!listenBind || (role === 'observer' && isIP(listenBind)), 'TLS_CONFIGURATION');
-  const upstream = peer ? operatorPeer(peer, !!tls, role === 'observer' && !tls) : null;
+  const upstreams = observerPeers.map(value => operatorPeer(value, !!tls, role === 'observer' && !tls));
   const neighbors = peers.map(value => operatorPeer(value, !!tls));
   const address = tls?.bind || listenBind || '127.0.0.1';
   const credentials = tls && { key: tls.key, cert: tls.cert, ca: tls.ca };
-  const store = new NodeStore(database, journal, policy, editionSeed);
+  const store = new NodeStore(database, journal, policy, editionSeed, release);
   if (operator && (store.chain.policy.mode !== 'single-operator' ||
       !store.chain.policy.identities.has(operator.address))) {
     store.close();
     throw new RuleError('OPERATOR_POLICY');
   }
   let consensus;
-  try { if (validator) consensus = new Consensus(store, validator, roundTimeout); }
+  try { if (validator) consensus = new Consensus(store, validator, roundTimeout, period); }
   catch (error) { store.close(); throw error; }
 
   const lifecycle = new AbortController();
@@ -135,6 +157,11 @@ async function startNode({ database, journal, policy, operator, peer, validator,
   let halt = false;
   let lastGossip = 0;
   let lastSync = 0;
+  function diskAvailable() {
+    if (database === ':memory:') return true;
+    const { bavail, bsize } = statfsSync(dirname(database));
+    return bavail * bsize >= DISK_RESERVE;
+  }
   const handle = async (request, response) => {
     try {
       const url = new URL(request.url, 'http://127.0.0.1');
@@ -212,6 +239,7 @@ async function startNode({ database, journal, policy, operator, peer, validator,
           reply(response, 405, { error: 'READ_ONLY_NODE' });
           return;
         }
+        if (!diskAvailable()) return reply(response, 503, { error: 'DISK_LOW' });
         requireRule(request.headers['content-type'] === 'application/octet-stream', 'CONTENT_TYPE');
         const length = request.headers['content-length'];
         requireRule(length === undefined || (/^\d+$/.test(length) && Number(length) <= MAX_ENVELOPE_BYTES), 'ENVELOPE_SIZE');
@@ -249,7 +277,12 @@ async function startNode({ database, journal, policy, operator, peer, validator,
   const tick = () => {
     if (pulse || halt || lifecycle.signal.aborted) return;
     pulse = Promise.resolve().then(async () => {
-      if (upstream) await follow(store, upstream, lifecycle.signal, agent);
+      if (!diskAvailable()) {
+        if (syncError !== 'DISK_LOW') report('node tick paused', new RuleError('DISK_LOW'));
+        syncError = 'DISK_LOW';
+        return;
+      }
+      if (upstreams.length) await followAny(store, upstreams, lifecycle.signal, agent);
       if (operator) {
         const result = store.produce(operator, empty);
         if (result) report('committed', { height: result.height, hash: result.hash });
@@ -284,8 +317,8 @@ async function startNode({ database, journal, policy, operator, peer, validator,
       syncError = reason;
     }).finally(() => { pulse = null; });
   };
-  const timer = upstream || operator || consensus ? setInterval(tick, consensus ? Math.min(period, 100) : period) : null;
-  if (upstream || consensus) tick();
+  const timer = upstreams.length || operator || consensus ? setInterval(tick, consensus ? Math.min(period, 100) : period) : null;
+  if (upstreams.length || consensus) tick();
   let closing;
 
   return {

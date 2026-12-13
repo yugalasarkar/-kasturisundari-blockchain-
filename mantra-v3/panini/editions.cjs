@@ -2,12 +2,14 @@
 
 const { createHash } = require('node:crypto');
 const { ACCOUNT, HASH, base64, digest, exactKeys, requireRule, uint } = require('./format.cjs');
+const { verifyVrSkySeal } = require('./vr-time.cjs');
 
 const MAX_CHUNK_BYTES = 7 * 1024;
 const MAX_EDITION_BYTES = 128 * 1024 * 1024;
 const MAX_EDITION_CHUNKS = 32_768;
 const MAX_PEAKS = 16;
 const MANIFEST = ['title','author','coverSha256','legacyId','textRoot','totalBytes','totalChunks'];
+const MANIFEST_V5 = [...MANIFEST, 'vrSeal'];
 const EMPTY = Object.freeze({ bytes: '0', chunks: '0', peaks: Object.freeze([]) });
 
 function text(value, minimum, maximum) {
@@ -21,8 +23,9 @@ function utf8(bytes) {
   return bytes;
 }
 
-function checkManifest(manifest) {
-  exactKeys(manifest, MANIFEST);
+function checkManifest(manifest, allowVrSeal = false) {
+  const hasVrSeal = allowVrSeal && manifest && Object.hasOwn(manifest, 'vrSeal');
+  exactKeys(manifest, hasVrSeal ? MANIFEST_V5 : MANIFEST);
   text(manifest.title, 1, 240);
   text(manifest.author, 0, 240);
   requireRule(manifest.coverSha256 === null || (typeof manifest.coverSha256 === 'string' && HASH.test(manifest.coverSha256)), 'EDITION_COVER');
@@ -31,14 +34,15 @@ function checkManifest(manifest) {
   const count = uint(manifest.totalChunks, BigInt(MAX_EDITION_CHUNKS));
   const bytes = uint(manifest.totalBytes, BigInt(MAX_EDITION_BYTES));
   requireRule(count > 0n && bytes >= count && bytes <= count * BigInt(MAX_CHUNK_BYTES), 'EDITION_SIZE');
+  if (hasVrSeal) verifyVrSkySeal(manifest.vrSeal);
 }
 
 function chunkBytes(encoded) { return utf8(base64(encoded, MAX_CHUNK_BYTES)); }
 
-function validateEditionOperation(operation) {
+function validateEditionOperation(operation, allowVrSeal = false) {
   if (operation.kind === 'edition-open') {
     exactKeys(operation, ['kind','manifest']);
-    checkManifest(operation.manifest);
+    checkManifest(operation.manifest, allowVrSeal);
     return;
   }
   requireRule(typeof operation.edition === 'string' && HASH.test(operation.edition), 'EDITION_ID');
@@ -65,10 +69,10 @@ function appendChunk(progress, bytes) {
   return { bytes: String(BigInt(progress.bytes) + BigInt(bytes.length)), chunks: String(BigInt(progress.chunks) + 1n), peaks };
 }
 
-function restoreEdition(value) {
+function restoreEdition(value, allowVrSeal = false) {
   exactKeys(value, ['owner','manifest','progress','sealed']);
   requireRule(typeof value.owner === 'string' && ACCOUNT.test(value.owner) && typeof value.sealed === 'boolean', 'EDITION_STATE');
-  checkManifest(value.manifest);
+  checkManifest(value.manifest, allowVrSeal);
   const { progress, manifest } = value;
   exactKeys(progress, ['bytes','chunks','peaks']);
   const count = uint(progress.chunks, BigInt(manifest.totalChunks));
@@ -86,13 +90,14 @@ function requireComplete(edition) {
     editionRoot(progress) === manifest.textRoot, 'EDITION_INCOMPLETE');
 }
 
-function applyEdition(editions, network, sender, transactionId, operation) {
+function applyEdition(editions, network, sender, transactionId, operation, allowVrSeal = false) {
   const { kind } = operation;
   if (kind === 'edition-open') {
+    checkManifest(operation.manifest, allowVrSeal);
     const id = digest('Mantra/Satya/edition/v1', { network, transactionId });
     requireRule(!editions.has(id), 'EDITION_EXISTS');
     editions.set(id, { owner: sender, manifest: operation.manifest, progress: EMPTY, sealed: false });
-    return { edition: id };
+    return operation.manifest?.vrSeal ? { edition: id, vrSeal: operation.manifest.vrSeal.sealSha256 } : { edition: id };
   }
   const id = operation.edition;
   const edition = editions.get(id);
@@ -108,7 +113,9 @@ function applyEdition(editions, network, sender, transactionId, operation) {
   }
   requireComplete(edition);
   editions.set(id, { ...edition, sealed: true });
-  return { edition: id, sealed: true };
+  return edition.manifest?.vrSeal
+    ? { edition: id, sealed: true, vrSeal: edition.manifest.vrSeal.sealSha256 }
+    : { edition: id, sealed: true };
 }
 
 function* splitUtf8(bytes) {
@@ -126,7 +133,7 @@ function prepareEdition(bytes, details) {
   const chunks = [...splitUtf8(bytes)];
   const progress = chunks.reduce(appendChunk, EMPTY);
   const manifest = { ...details, textRoot: editionRoot(progress), totalBytes: progress.bytes, totalChunks: progress.chunks };
-  checkManifest(manifest);
+  checkManifest(manifest, Boolean(details && Object.hasOwn(details, 'vrSeal')));
   return { manifest, chunks };
 }
 

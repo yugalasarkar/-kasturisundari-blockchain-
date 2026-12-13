@@ -1,4 +1,7 @@
 import {commerceRoute} from './commerce-pages.js';
+import {
+  formatVrCalendarFull, formatVrCalendarShort, formatVrDateShort, formatVrTimestamp,
+} from './vrTime.js';
 import {showVerseProof} from './verse-proof.js';
 import {editionRoute} from './edition-pages.js';
 import {
@@ -79,7 +82,7 @@ function button(form, title) {
 }
 const compact = (str) => str.slice(0, 12) + '…' + str.slice(-6);
 const number = (quantity) => BigInt(quantity).toLocaleString('en');
-const timestamp = (quantity) => new Date(Number(BigInt(quantity)) * 1000).toLocaleString();
+const timestamp = (quantity) => formatVrTimestamp(quantity);
 const txLink = (hash) => link(hash, '/tx/' + hash);
 const blockLink = (quantity) => link(number(quantity), '/block/' + BigInt(quantity));
 const addressLink = (address) => address ? link(address, '/address/' + address) : 'Contract creation';
@@ -99,12 +102,13 @@ function currencyPreview(value) {
 
 function ledgerTime(quantity, short) {
   const date=new Date(Number(BigInt(quantity))*1000);
-  const time=el('time',timestamp(quantity));
+  const fullVr=formatVrTimestamp(quantity);
+  const time=el('time',fullVr);
   time.dateTime=date.toISOString();
   if (short) {
     const minutes=Math.max(0,Math.floor((Date.now()-date.getTime())/60000));
-    time.textContent=minutes<1 ? 'Just now' : minutes<60 ? minutes+' min ago' : date.toLocaleDateString();
-    time.title=timestamp(quantity);
+    time.textContent=minutes<1 ? 'Just now' : minutes<60 ? minutes+' min ago' : formatVrDateShort(quantity);
+    time.title=fullVr;
   }
   return time;
 }
@@ -522,90 +526,52 @@ async function registryRecord(recordId) {
 }
 
 async function showDhanaWalletPage() {
-  page('Dhana Wallet · धना (KasturiChain Mantra v3)', 'Use Dhana Wallet directly in your browser (Desktop & Mobile PWA) or install the post-quantum hybrid extension (Ed25519 + ML-DSA-65).');
+  page('Dhana Wallet · धना', 'Manage NILA and Satya collectibles on KasturiChain Mantra.');
   const section = content();
-
-  const webBox = el('div', null, 'box');
-  webBox.append(
-    el('h2', 'Instant Web Wallet & Mobile PWA (No Extension Required)'),
-    el('p', 'Create a निल१… wallet, import key.json, send NILA, inspect Satya NFTs, claim legacy 0x accounts, and bond Proof of Ṛta directly from any desktop or mobile browser. Private keys never leave your device.'),
-    (() => {
-      const a = el('a', 'Open Full-Screen Web Wallet (/dhana-web/)');
-      a.href = '/dhana-web/';
-      a.target = '_blank';
-      a.rel = 'noopener';
-      a.className = 'btn';
-      return a;
-    })(),
-    (() => {
-      const frame = document.createElement('iframe');
-      frame.src = '/dhana-web/';
-      frame.title = 'Dhana Web Wallet';
-      frame.style.cssText = 'width:100%;max-width:440px;height:620px;border:1px solid rgba(218,174,88,0.35);border-radius:14px;background:#0f1626;display:block;margin:16px auto 4px;';
-      return frame;
-    })()
-  );
-
-  const box = el('div', null, 'box');
-  box.append(
-    el('h2', 'Browser Extension Packages (Chrome / Brave / Edge / Firefox)'),
-    el('p', 'Dhana (धना) signs every transaction locally inside your browser using dual Ed25519 + NIST FIPS 204 ML-DSA-65 signatures (निल१… addresses). Compatible 100% with encrypted key.json files.'),
-    (() => {
-      const wrap = document.createElement('div');
-      wrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;margin:10px 0;';
-      const aChrome = el('a', 'Download Chrome / Edge / Brave (.zip v1.1.0)');
-      aChrome.href = '/downloads/dhana-wallet-extension.zip?v=1.1.0';
-      aChrome.download = 'dhana-wallet-extension.zip';
-      aChrome.className = 'btn';
-      const aFf = el('a', 'Download Firefox Add-on (.zip v1.1.0)');
-      aFf.href = '/downloads/dhana-wallet-firefox.zip?v=1.1.0';
-      aFf.download = 'dhana-wallet-firefox.zip';
-      aFf.className = 'btn';
-      const aPriv = link('Privacy Policy', '/wallet/privacy');
-      aPriv.className = 'btn';
-      wrap.append(aChrome, aFf, aPriv);
-      return wrap;
-    })(),
-    el('ol', null, 'list')
-  );
-  const steps = box.querySelector('ol');
-  steps.append(
-    el('li', 'Download and extract dhana-wallet-extension.zip (or dhana-wallet-firefox.zip for Firefox).'),
-    el('li', 'In Chrome / Brave / Edge: open chrome://extensions, enable Developer mode, click "Load unpacked", and select the extracted folder.'),
-    el('li', 'In Firefox: open about:debugging#/runtime/this-firefox, click "Load Temporary Add-on…", and choose manifest.json (or use the signed store listing once published).'),
-    el('li', 'Create a new निल१… wallet or import your key.json + key.pass, or use the Instant Web Wallet above on any device.')
-  );
-  const connectBtn = el('button', 'Connect Installed Dhana Extension', 'btn');
-  const statusP = el('p', 'Extension status: checking window.dhana…', 'meta-line');
-  connectBtn.addEventListener('click', async () => {
-    try {
-      if (!window.dhana) throw new Error('Dhana Wallet extension not detected yet — install & reload this page, or use the Instant Web Wallet above.');
-      const acc = await window.dhana.connect();
-      statusP.textContent = `Connected: ${acc.address} · Balance: ${(Number(BigInt(acc.balance || '0')) / 1e18).toLocaleString('en-US')} NILA (Nonce ${acc.nonce})`;
-    } catch (err) {
-      statusP.textContent = err.message;
-    }
-  });
-  box.append(connectBtn, statusP);
-  section.append(webBox, box);
-  if (window.dhana) {
-    statusP.textContent = 'Dhana Wallet detected (window.dhana) — click Connect to inspect live balance.';
+  const web = el('div', null, 'box');
+  const open = link('Open Dhana Wallet', '/dhana-web/');
+  open.className = 'btn';
+  web.append(el('h2', 'Web wallet'),
+    el('p', 'Create or import encrypted accounts, review transfers before signing, and track activity.'), open,
+    link('Legacy wallet migration', '/dhana-web/#migrate'));
+  const install = el('div', null, 'box');
+  const downloads = el('div', null, 'link-row');
+  for (const [title, name] of [['Chrome, Edge and Brave', 'dhana-wallet-extension.zip'], ['Firefox', 'dhana-wallet-firefox.zip']]) {
+    const download = link(title, '/downloads/' + name + '?v=1.2.3');
+    download.download = name;
+    download.className = 'btn';
+    downloads.append(download);
   }
+  const instructions = el('details');
+  instructions.append(el('summary', 'Install the unpacked extension'),
+    el('p', 'Extract the ZIP. In Chromium browsers, enable Developer mode on chrome://extensions and choose Load unpacked. In Firefox, choose Load Temporary Add-on in about:debugging and select manifest.json.'));
+  const connect = el('button', 'Connect Dhana', 'btn');
+  const status = el('p', '', 'meta-line');
+  status.setAttribute('role', 'status');
+  connect.addEventListener('click', async () => {
+    try {
+      if (!window.dhana) throw new Error('Open Dhana Wallet or install the browser extension to connect.');
+      const account = await window.dhana.connect();
+      status.textContent = `Connected · ${account.address} · ${formatMantraNila(account.balance)}`;
+    } catch (error) { status.textContent = error.message; }
+  });
+  install.append(el('h2', 'Browser extension'), downloads, instructions, connect, status, link('Privacy policy', '/wallet/privacy'));
+  section.append(web, install);
 }
 
 async function showDhanaPrivacyPage() {
-  page('Dhana Wallet · Privacy Policy', 'Privacy policy for the Dhana Wallet (धना) browser extension and web wallet for KasturiChain Mantra v3.');
+  page('Dhana Wallet · Privacy Policy', 'Privacy policy for Dhana Wallet on KasturiChain Mantra.');
   const section = content();
   const box = el('div', null, 'box');
   box.append(
     el('h2', 'Dhana Wallet (धना) Privacy Policy'),
-    el('p', 'Effective date: December 2026 · Registry: https://satya.yugala.org/wallet'),
+    el('p', 'Effective from Viśākhā Sakhī Saṁvat VR 5254 · Registry: https://satya.yugala.org/wallet'),
     el('h3', '1. Zero Data Collection & Local-Only Keys'),
     el('p', 'Dhana Wallet generates and stores your cryptographic keys (Ed25519 + NIST FIPS 204 ML-DSA-65) strictly inside your browser. Your encrypted keystore (AES-256-GCM with scrypt KDF) and unlocked session keys are never transmitted to Yugala, KasturiChain, or any third-party server.'),
     el('h3', '2. Legacy 0x Migration'),
-    el('p', 'When you use "Claim 0x" to migrate a legacy 0x account or recovery phrase, the EIP-712 signature is computed exclusively in memory inside your browser and cleared immediately after signing. Only the public legacy address and cryptographic signature are broadcast to the network.'),
+    el('p', 'Your existing Ethereum wallet signs the EIP-712 migration request. Dhana receives the public legacy address and signature and can submit the claim after you review it.'),
     el('h3', '3. Permissions Usage'),
-    el('p', '"storage" stores your AES-encrypted keystore, active public address, RPC URL setting, and RAM-only session unlock state locally in chrome.storage. "activeTab" and host permissions for yugala.org / satya.yugala.org / book.yugala.org enable injecting the window.dhana read-only account provider and communicating with your selected Mantra v3 RPC node (default: https://satya.yugala.org/mantra-api).'),
+    el('p', 'The extension stores encrypted vaults, the active public address, connected-site permissions and your RPC settings in browser storage. Unlocking is temporary. A site receives your account only after you approve connection, and you can revoke it in Settings.'),
     el('h3', '4. No Analytics, Ads, or Tracking'),
     el('p', 'Dhana Wallet contains zero telemetry, analytics SDKs, cookies, third-party trackers, or remote code execution.'),
     link('Back to Dhana Wallet', '/wallet')
@@ -666,12 +632,13 @@ async function showMantraRegistry() {
     }
     const wrap = el('div', null, 'table-scroll');
     const tbl = el('table', null, 'data-grid');
-    tbl.innerHTML = '<thead><tr><th>Block</th><th>Kind</th><th>Sender</th><th>To / Detail</th><th>Amount</th><th>Status</th><th>Tx ID</th></tr></thead>';
+    tbl.innerHTML = '<thead><tr><th>Block</th><th>VR Time</th><th>Kind</th><th>Sender</th><th>To / Detail</th><th>Amount</th><th>Status</th><th>Tx ID</th></tr></thead>';
     const tb = el('tbody');
     for (const tx of entries) {
       const tr = el('tr');
       const blkTd = el('td');
       blkTd.append(mkLink(`#${number(tx.height)}`, tx.height));
+      const vrTd = el('td', tx.vrCalendar ? formatVrCalendarShort(tx.vrCalendar) : '—');
       const kindTd = el('td');
       kindTd.append(el('span', tx.kind, 'badge'));
       const fromTd = el('td');
@@ -686,7 +653,7 @@ async function showMantraRegistry() {
       const okTd = el('td', tx.ok ? 'Finalized' : (tx.code || 'Rejected'));
       const idTd = el('td');
       idTd.append(mkLink(tx.id.slice(0, 14) + '…', tx.id));
-      tr.append(blkTd, kindTd, fromTd, toTd, amtTd, okTd, idTd);
+      tr.append(blkTd, vrTd, kindTd, fromTd, toTd, amtTd, okTd, idTd);
       tb.append(tr);
     }
     tbl.append(tb);
@@ -726,15 +693,20 @@ async function showMantraRegistry() {
         const data = await read(`/block?height=${encodeURIComponent(q)}`);
         const b = data.block;
         resultBox.append(el('h3', `Block #${number(b.height)}`));
-        details(resultBox, [
+        const blockRows = [
           ['Height', `#${number(b.height)}`],
+          ...(b.vrCalendar ? [
+            ['Viśākhā Sakhī Saṁvat', formatVrCalendarFull(b.vrCalendar)],
+            ['Astronomical Proof (SHA-256)', b.vrCalendar.proofSha256],
+          ] : []),
           ['Block Hash', b.hash],
           ['Parent Hash', b.parent],
           ['State Root', b.root],
           ['Receipt Root', b.receiptRoot],
           ['Transaction Root', b.transactionRoot],
           ['Transactions', String(b.txCount)],
-        ]);
+        ];
+        details(resultBox, blockRows);
         const txWrap = el('div');
         renderTxTable(txWrap, data.transactions || []);
         resultBox.append(txWrap);
@@ -749,6 +721,7 @@ async function showMantraRegistry() {
           ['Status', rec?.status || (tx?.ok ? 'finalized' : 'unknown')],
         ];
         if (rec?.height || tx?.height) rows.push(['Block Height', mkLink(`#${number(rec?.height || tx.height)}`, rec?.height || tx.height)]);
+        if (tx?.vrCalendar) rows.push(['Viśākhā Sakhī Saṁvat', formatVrCalendarFull(tx.vrCalendar)]);
         if (tx?.kind) rows.push(['Operation', tx.kind]);
         if (tx?.sender) rows.push(['Sender', mkLink(tx.sender, tx.sender)]);
         if (tx?.to) rows.push(['Recipient', mkLink(tx.to, tx.to)]);
@@ -776,7 +749,7 @@ async function showMantraRegistry() {
   });
 
   async function refreshDashboard() {
-    const [status, catalog, rtaData, nftData, pendingData, peersData, recTxs, recBlks] = await Promise.all([
+    const [status, catalog, rtaData, nftData, pendingData, peersData, recTxs, recBlks, vrNow] = await Promise.all([
       read('/status'),
       read('/satya/records'),
       read('/rta').catch(() => ({ rta: null })),
@@ -785,15 +758,18 @@ async function showMantraRegistry() {
       read('/peers').catch(() => null),
       read('/history/recent?limit=15').catch(() => ({ entries: [] })),
       read('/blocks/recent?limit=12').catch(() => ({ blocks: [] })),
+      read('/vr/now').catch(() => null),
     ]);
-    if (status.name !== 'Mantra' || !['2', '3', '4'].includes(status.version) || !Array.isArray(catalog.records)) {
-      throw new Error('The Mantra node has not activated the Satya v2/v3/v4 registry.');
+    if (status.name !== 'Mantra' || !['2', '3', '4', '5'].includes(status.version) || !Array.isArray(catalog.records)) {
+      throw new Error('The Mantra node has not activated the Satya v2–v5 registry.');
     }
     allNfts = Array.isArray(nftData?.nfts) ? nftData.nfts : [];
     rtaState = rtaData?.rta || null;
+    const vrSeason = rtaData?.vrSeason || null;
 
     summarySec.replaceChildren();
     const metaRows = [
+      ...(vrNow ? [['Viśākhā Sakhī Saṁvat', formatVrCalendarFull(vrNow)]] : []),
       ['Protocol', `Mantra v${status.version} (${status.mode}, ${status.threshold}/4 BFT · Ed25519 + ML-DSA-65)`],
       ['Native block', mkLink(`#${number(status.height)}`, status.height)],
       ['Network ID', status.network],
@@ -803,7 +779,8 @@ async function showMantraRegistry() {
       metaRows.push(['Validator broadcast', `${peersData.validatorPeers} peers (${peersData.broadcastMode}) · Index ${peersData.persistentHistory ? 'SQLite WAL' : 'memory'} @ #${number(peersData.syncedHeight)}`]);
     }
     if (rtaState) {
-      metaRows.push(['Proof of Ṛta epochs', `${rtaState.successfulEpochs} completed · next window #${rtaState.anchor.epoch} · mined paid: ${formatMantraNila(rtaState.minedPaid)}`]);
+      const seasonNote = vrSeason ? ` · ${vrSeason.ritu} (${vrSeason.ayana}, ${vrSeason.solarMasa})` : '';
+      metaRows.push(['Proof of Ṛta epochs', `${rtaState.successfulEpochs} completed · next window #${rtaState.anchor.epoch}${seasonNote} · mined paid: ${formatMantraNila(rtaState.minedPaid)}`]);
     }
     metaRows.push(['Native Satya NFTs', String(allNfts.length)]);
     if (pendingData?.legacyPending) {
@@ -829,13 +806,14 @@ async function showMantraRegistry() {
     } else {
       const bWrap = el('div', null, 'table-scroll');
       const bTbl = el('table', null, 'data-grid');
-      bTbl.innerHTML = '<thead><tr><th>Height</th><th>Tx Count</th><th>Block Hash</th><th>State Root</th></tr></thead>';
+      bTbl.innerHTML = '<thead><tr><th>Height</th><th>VR Time</th><th>Tx Count</th><th>Block Hash</th><th>State Root</th></tr></thead>';
       const bTb = el('tbody');
       for (const b of blks) {
         const tr = el('tr');
         const hTd = el('td');
         hTd.append(mkLink(`#${number(b.height)}`, b.height));
-        tr.append(hTd, el('td', String(b.txCount)), el('td', b.hash.slice(0, 22) + '…'), el('td', b.root.slice(0, 22) + '…'));
+        const vrTd = el('td', b.vrCalendar ? formatVrCalendarShort(b.vrCalendar) : '—');
+        tr.append(hTd, vrTd, el('td', String(b.txCount)), el('td', b.hash.slice(0, 22) + '…'), el('td', b.root.slice(0, 22) + '…'));
         bTb.append(tr);
       }
       bTbl.append(bTb);
@@ -1287,6 +1265,7 @@ async function renderPackagePublisher(section, packagePath, publisher) {
 async function showMantraPublish() {
   page('Publish to KasturiChain Mantra v3', 'Chunk, seal, and publish a full Sanskrit scripture edition and Satya NFT on-chain using your Dhana Wallet (Ed25519 + ML-DSA-65).');
   const section = content();
+  const signerLabel = el('span', 'Checking Dhana Wallet…');
   try {
     const res = await fetch('/mantra-api/v1/status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!res.ok) throw new Error('Mantra node unreachable.');
@@ -1295,11 +1274,50 @@ async function showMantraPublish() {
       ['Protocol', `Mantra v${st.version} (${st.mode} ${st.threshold}/4)`],
       ['Current block', number(st.height)],
       ['Network ID', st.network],
-      ['Signer', 'Dhana Wallet (window.dhana · निल१…)'],
+      ['Signer', signerLabel],
     ]);
   } catch (err) {
     notice(section, err.message || 'Could not reach Mantra v3 node.', true);
   }
+
+  const walletBar = el('div', null, 'link-row');
+  const connectBtn = button(walletBar, 'Connect Dhana Wallet');
+  const connectStatus = el('span', '', 'meta-line');
+  connectStatus.setAttribute('role', 'status');
+  walletBar.append(connectStatus);
+  section.append(walletBar);
+
+  const syncWalletState = async ({ promptConnect = false } = {}) => {
+    if (!window.dhana) {
+      signerLabel.textContent = 'Dhana Wallet not detected';
+      connectStatus.textContent = 'Install & unlock Dhana Wallet extension, then refresh this page.';
+      return null;
+    }
+    let acct = await window.dhana.getAccount?.().catch(() => null);
+    if (!acct?.address && promptConnect) {
+      acct = await window.dhana.connect();
+    }
+    if (acct?.address) {
+      signerLabel.textContent = `Dhana Wallet (${acct.address.slice(0, 14)}…)`;
+      connectStatus.textContent = `Connected · ${acct.address}`;
+      connectBtn.textContent = 'Dhana Connected ✓';
+      return acct;
+    }
+    signerLabel.textContent = 'Dhana Wallet (site not connected to active account)';
+    connectStatus.textContent = 'Click "Connect Dhana Wallet" (or Publish below) and approve in the new Dhana popup.';
+    connectBtn.textContent = 'Connect Dhana Wallet';
+    return null;
+  };
+  connectBtn.addEventListener('click', () => {
+    connectBtn.disabled = true;
+    connectStatus.textContent = 'Opening Dhana Wallet connection popup…';
+    void syncWalletState({ promptConnect: true }).catch(err => {
+      connectStatus.textContent = err?.message || 'Connection rejected.';
+    }).finally(() => {
+      connectBtn.disabled = false;
+    });
+  });
+  void syncWalletState();
 
   const form = el('form', null, 'publish-form');
   const title = field(form, 'Edition title (Sanskrit / IAST)', 'title', 'text', true);
@@ -1332,6 +1350,105 @@ async function showMantraPublish() {
     return btoa(bin);
   };
 
+  try {
+    const pkgPaths = ['/editions/caitanya-caritamrta-mantra-prepared.json', '/editions/katha-up-mantra-prepared.json', '/editions/rigveda-mantra-prepared.json'];
+    const [pkgResponses, recRes] = await Promise.all([
+      Promise.all(pkgPaths.map(p => fetch(p, { cache: 'no-store', signal: AbortSignal.timeout(8000) }).catch(() => null))),
+      fetch('/mantra-api/v1/satya/records', { cache: 'no-store', signal: AbortSignal.timeout(8000) }).catch(() => null),
+    ]);
+    const recJson = recRes?.ok ? await recRes.json().catch(() => ({})) : {};
+    for (const pkgRes of pkgResponses) {
+      if (!pkgRes?.ok) continue;
+      const pkg = await pkgRes.json();
+      const existing = (recJson.records || []).find(r => same(r.contentSha256, pkg.textRoot) || r.contentUri === pkg.sourceUri);
+      const box = el('div', null, 'edition-summary');
+      const fig = el('figure', null, 'edition-art');
+      const img = el('img', null, 'edition-cover');
+      img.src = pkg.coverUrl;
+      img.alt = pkg.title;
+      fig.append(img);
+      box.append(fig);
+
+      const copy = el('div');
+      copy.append(el('h2', pkg.sanskritTitle ? `${pkg.sanskritTitle} · ${pkg.title}` : pkg.title));
+      details(copy, [
+        ['Scope', pkg.scope],
+        ['Size & Chunks', `${number(pkg.bytes)} bytes · ${number(pkg.chunks)} chunks`],
+        ['Source SHA-256', pkg.sourceDigest],
+        ['Text Root', pkg.textRoot],
+        ['Source URI', pkg.sourceUri],
+        ['Cover URI', pkg.coverUri],
+        ['Metadata URI', pkg.metadataUri],
+      ]);
+
+      const pkgStatus = el('p', null, 'form-status');
+      pkgStatus.setAttribute('role', 'status');
+      if (existing) {
+        notice(copy, 'Already published on Mantra v4 & recorded in Satya Registry.');
+        const row = el('div', null, 'link-row');
+        row.append(link('View on Satya Registry', '/mantra'));
+        if (existing.nativeEditionId) row.append(link('Read UTF-8 on Mantra', '/mantra-api/v1/editions/' + existing.nativeEditionId + '/text'));
+        copy.append(row);
+      } else {
+        notice(copy, `Prepared package staged — click once to verify SHA-256 & sign with Dhana Wallet (${number(pkg.chunks)} chunks).`);
+        const pkgBtn = button(copy, `Publish ${pkg.title} & Mint Satya NFT`);
+        copy.append(pkgStatus);
+        pkgBtn.addEventListener('click', () => {
+          pkgBtn.disabled = true;
+          pkgStatus.textContent = 'Fetching & verifying staged source, metadata, and cover SHA-256…';
+          void (async () => {
+            try {
+              if (!window.dhana?.publishEdition) {
+                throw new Error('Reload Dhana Wallet extension (v1.1.1+) at chrome://extensions and refresh this page.');
+              }
+              const existingAcct = await syncWalletState();
+              if (!existingAcct?.address) {
+                pkgStatus.textContent = 'Step 1/2: Approve site connection in the new Dhana Wallet popup (check Chrome windows / Alt+Tab if hidden)…';
+                const connected = await syncWalletState({ promptConnect: true });
+                if (!connected?.address) throw new Error('Connect this site to your active Dhana account first.');
+              }
+              pkgStatus.textContent = 'Fetching & verifying staged source, metadata, and cover SHA-256…';
+              const fetchChecked = async (u, expected, label) => {
+                const r = await fetch(u, { cache: 'no-store', signal: AbortSignal.timeout(120000) });
+                if (!r.ok) throw new Error(`Failed to load staged ${label}.`);
+                const buf = new Uint8Array(await r.arrayBuffer());
+                const digest = await sha256(buf);
+                if (!same(digest, expected)) throw new Error(`${label} SHA-256 mismatch.`);
+                return { buf, digest };
+              };
+              const [src, meta, cov] = await Promise.all([
+                fetchChecked(pkg.sourceUrl, pkg.sourceDigest, 'Source JSON'),
+                fetchChecked(pkg.metadataUrl, pkg.metadataDigest, 'Metadata JSON'),
+                fetchChecked(pkg.coverUrl, pkg.coverDigest, 'Cover artwork'),
+              ]);
+              pkgStatus.textContent = 'Verified! Approve in the NEW Dhana Wallet popup window (check Alt+Tab / Chrome windows if hidden) & wait for chunk upload…';
+              const res = await window.dhana.publishEdition({
+                title: pkg.title,
+                author: pkg.author || '',
+                sourceBytesBase64: u8ToBase64(src.buf),
+                metadataSha256: meta.digest,
+                sourceUri: pkg.sourceUri,
+                metadataUri: pkg.metadataUri,
+                coverSha256: cov.digest,
+                mintNft: pkg.mintNft !== false,
+              });
+              pkgStatus.replaceChildren(
+                `Published on Mantra v4 at block #${res.publishHeight}! Edition: ${res.editionId.slice(0, 16)}… · Record: ${res.satyaRecordId?.slice(0, 16) || ''}… · `,
+                link('View on Satya Registry', '/mantra')
+              );
+              pkgBtn.textContent = 'Published ✓';
+            } catch (err) {
+              pkgStatus.textContent = err?.message || 'Publication failed.';
+              pkgBtn.disabled = false;
+            }
+          })();
+        });
+      }
+      box.append(copy);
+      section.insertBefore(box, form);
+    }
+  } catch {}
+
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     submit.disabled = true;
@@ -1340,6 +1457,13 @@ async function showMantraPublish() {
       if (!window.dhana?.publishEdition) {
         throw new Error('Update Dhana Wallet extension to v1.0.5+ and reload this page.');
       }
+      const existingAcct = await syncWalletState();
+      if (!existingAcct?.address) {
+        status.textContent = 'Step 1/2: Approve site connection in the new Dhana Wallet popup (check Chrome windows / Alt+Tab if hidden)…';
+        const connected = await syncWalletState({ promptConnect: true });
+        if (!connected?.address) throw new Error('Connect this site to your active Dhana account first.');
+      }
+      status.textContent = 'Approve publish in the NEW Dhana Wallet popup window (check Alt+Tab / Chrome windows if hidden)…';
       const sUri = srcUri.value.trim();
       const mUri = metaUri.value.trim();
       if (!toSafeUrl(sUri) || !toSafeUrl(mUri)) throw new Error('Enter valid https:// or ipfs:// URIs.');

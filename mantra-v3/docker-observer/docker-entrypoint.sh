@@ -3,10 +3,16 @@ set -eu
 
 BOOTSTRAP_BASE="${MANTRA_BOOTSTRAP_URL:-https://satya.yugala.org/downloads/mantra-bootstrap}"
 PEER_URL="${MANTRA_PEER:-https://satya.yugala.org/mantra-api}"
-POLL_MS="${MANTRA_POLL_MS:-1500}"
+POLL_MS="${MANTRA_POLL_MS:-2000}"
 
 mkdir -p /bootstrap /data
 chmod 700 /data
+
+if [ ! -f /data/ledger.sqlite ] && [ -f /snapshot/ledger.sqlite ]; then
+  echo "[mantra-observer] Initializing /data/ledger.sqlite from mounted checkpoint snapshot..."
+  cp /snapshot/ledger.sqlite /data/ledger.sqlite
+  chmod 600 /data/ledger.sqlite
+fi
 
 fetch_verified() {
   file="$1"
